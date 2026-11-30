@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 800">
+  <rect width="800" height="800" fill="#f4f4f2"/>
+  <g fill="none" stroke="#a6a6a1" stroke-width="12" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M170 470c75 0 115-45 145-110l45-95c15-30 42-38 65-12l65 80c30 37 75 58 130 75l75 23c30 9 45 32 45 60 0 27-23 49-52 49H205c-43 0-65-27-65-52 0-12 12-18 30-18z"/>
+    <path d="M175 510h545M380 345l80 50m-105-15 80 50m-105-15 80 50"/>
+  </g>
+  <text x="400" y="640" text-anchor="middle" font-family="Arial,sans-serif" font-size="30" fill="#777">SNEAKERSHUB 254</text>
+</svg>

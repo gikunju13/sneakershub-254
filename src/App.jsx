@@ -47,7 +47,11 @@ function App() {
     };
   }, []);
 
-  const [selectedProduct, setSelectedProduct] = useState(null);
+  const [productRouteId, setProductRouteId] = useState(() => {
+    const match = window.location.pathname.match(/^\/product\/(\d+)\/?$/);
+    return match ? match[1] : null;
+  });
+  const [selectedGalleryImage, setSelectedGalleryImage] = useState(0);
   const [selectedSize, setSelectedSize] = useState("");
   const [selectedQuantity, setSelectedQuantity] = useState(1);
   const [cart, setCart] = useState([]);
@@ -58,6 +62,35 @@ function App() {
   const [searchTerm, setSearchTerm] = useState("");
   const [selectedCategory, setSelectedCategory] = useState("all");
   const [priceRange, setPriceRange] = useState("all");
+
+  const selectedProduct = products.find(
+    (product) => String(product.id) === productRouteId
+  );
+
+  useEffect(() => {
+    const handleHistoryChange = () => {
+      const match = window.location.pathname.match(/^\/product\/(\d+)\/?$/);
+      setProductRouteId(match ? match[1] : null);
+    };
+
+    window.addEventListener("popstate", handleHistoryChange);
+    return () => window.removeEventListener("popstate", handleHistoryChange);
+  }, []);
+
+  const openProduct = (product) => {
+    window.history.pushState({}, "", `/product/${product.id}`);
+    setProductRouteId(String(product.id));
+    setSelectedGalleryImage(Number(product.primaryImageIndex) || 0);
+    setSelectedSize("");
+    setSelectedQuantity(1);
+    window.scrollTo(0, 0);
+  };
+
+  const closeProduct = () => {
+    window.history.pushState({}, "", "/");
+    setProductRouteId(null);
+    window.scrollTo(0, 0);
+  };
 
   const toggleWishlist = (productId) => {
     setWishlist((current) =>
@@ -112,6 +145,170 @@ function App() {
       </header>
 
       <main>
+        {selectedProduct ? (
+          <section className="product-page">
+            <button className="product-back-link" onClick={closeProduct}>
+              <ArrowRight size={16} /> Back to shopping
+            </button>
+
+            <div className="product-page-layout">
+              <div className="product-page-gallery">
+                {(() => {
+                  const galleryImages = selectedProduct.images?.length
+                    ? selectedProduct.images
+                    : [{ preview: selectedProduct.image }];
+
+                  const activeImage = galleryImages[
+                    Math.min(selectedGalleryImage, galleryImages.length - 1)
+                  ] || galleryImages[0];
+
+                  return (
+                    <>
+                      <div className="product-page-image">
+                        <img
+                          src={activeImage.preview || selectedProduct.image}
+                          alt={`${selectedProduct.name} view ${selectedGalleryImage + 1}`}
+                        />
+                        {galleryImages.length > 1 && (
+                          <span className="gallery-image-count">
+                            {selectedGalleryImage + 1} / {galleryImages.length}
+                          </span>
+                        )}
+                      </div>
+
+                      {galleryImages.length > 1 && (
+                        <div className="product-gallery-thumbnails">
+                          {galleryImages.map((image, index) => (
+                            <button
+                              type="button"
+                              key={image.id || index}
+                              className={`product-gallery-thumbnail ${
+                                selectedGalleryImage === index ? "active" : ""
+                              }`}
+                              onClick={() => setSelectedGalleryImage(index)}
+                              aria-label={`Show product photo ${index + 1}`}
+                              aria-pressed={selectedGalleryImage === index}
+                            >
+                              <img
+                                src={image.preview || selectedProduct.image}
+                                alt=""
+                              />
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </>
+                  );
+                })()}
+              </div>
+
+              <div className="product-page-info">
+                <span className="eyebrow">{selectedProduct.category}</span>
+                <h1>{selectedProduct.name}</h1>
+                <strong className="product-page-price">{formatPrice(selectedProduct.price)}</strong>
+                <p className="product-page-description">
+                  {selectedProduct.description || "A versatile pair for everyday outfits, casual outings and comfortable everyday style."}
+                </p>
+
+                <div className="product-page-size-heading">
+                  <span>Select your shoe size</span>
+                  <span>{selectedProduct.sizes?.filter((item) => Number(item.stock) > 0).length || 0} sizes available</span>
+                </div>
+
+                <div className="size-options">
+                  {(selectedProduct.sizes || []).map((item) => (
+                    <button
+                      key={item.size}
+                      type="button"
+                      className={String(selectedSize) === String(item.size) ? "selected" : ""}
+                      disabled={Number(item.stock) <= 0}
+                      onClick={() => {
+                        setSelectedSize(String(item.size));
+                        setSelectedQuantity(1);
+                      }}
+                      aria-label={`Size ${item.size}, ${item.stock} in stock`}
+                    >
+                      {item.size}
+                    </button>
+                  ))}
+                </div>
+
+                {(!selectedProduct.sizes || selectedProduct.sizes.length === 0) && (
+                  <p className="product-stock-note">Sizes are currently unavailable. Please contact us for assistance.</p>
+                )}
+
+                <p className="quantity-label">Quantity</p>
+                <div className="quantity-selector">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedQuantity((quantity) => Math.max(1, quantity - 1))}
+                    disabled={selectedQuantity <= 1}
+                    aria-label="Decrease quantity"
+                  >−</button>
+                  <span>{selectedQuantity}</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const sizeStock = Number(selectedProduct.sizes?.find(
+                        (item) => String(item.size) === String(selectedSize)
+                      )?.stock || 0);
+                      setSelectedQuantity((quantity) => Math.min(sizeStock, quantity + 1));
+                    }}
+                    disabled={!selectedSize || selectedQuantity >= Number(selectedProduct.sizes?.find(
+                      (item) => String(item.size) === String(selectedSize)
+                    )?.stock || 0)}
+                    aria-label="Increase quantity"
+                  >+</button>
+                </div>
+
+                <div className="product-delivery-note">
+                  <Truck size={18} />
+                  <span>Delivery available across Kenya. Charges confirmed at checkout.</span>
+                </div>
+
+                <button
+                  className="primary-button product-page-add"
+                  disabled={!selectedSize}
+                  onClick={() => {
+                    const sizeStock = Number(selectedProduct.sizes?.find(
+                      (item) => String(item.size) === String(selectedSize)
+                    )?.stock || 0);
+
+                    if (!selectedSize || selectedQuantity > sizeStock || sizeStock <= 0) return;
+
+                    setCart((currentCart) => {
+                      const existing = currentCart.find(
+                        (item) => item.id === selectedProduct.id && String(item.size) === String(selectedSize)
+                      );
+
+                      if (existing) {
+                        return currentCart.map((item) =>
+                          item.id === selectedProduct.id && String(item.size) === String(selectedSize)
+                            ? { ...item, quantity: Math.min(sizeStock, item.quantity + selectedQuantity) }
+                            : item
+                        );
+                      }
+
+                      return [...currentCart, {
+                        ...selectedProduct,
+                        size: selectedSize,
+                        quantity: selectedQuantity
+                      }];
+                    });
+
+                    setCartOpen(true);
+                    setSelectedSize("");
+                    setSelectedQuantity(1);
+                  }}
+                >
+                  Add to bag <ShoppingBag size={18} />
+                </button>
+                {!selectedSize && <small className="product-size-hint">Please select an available size first.</small>}
+              </div>
+            </div>
+          </section>
+        ) : (
+          <>
         <section className="hero" id="home">
           <div className="hero-content">
             <span className="eyebrow">THE EVERYDAY SNEAKER EDITION</span>
@@ -212,7 +409,20 @@ function App() {
           {filteredProducts.length > 0 ? (
             <div className="product-grid">
               {filteredProducts.map((product) => (
-              <article className="product-card" key={product.id}>
+              <article
+                className="product-card"
+                key={product.id}
+                onClick={() => openProduct(product)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" || event.key === " ") {
+                    event.preventDefault();
+                    openProduct(product);
+                  }
+                }}
+                role="link"
+                tabIndex={0}
+                aria-label={`View ${product.name}`}
+              >
                 <div className="product-image">
                   <img src={product.image} alt={product.name} />
                   {product.tag && <span className="product-tag">{product.tag}</span>}
@@ -220,7 +430,7 @@ function App() {
                     className={`wishlist ${wishlist.includes(product.id) ? "active" : ""}`}
                     aria-label={wishlist.includes(product.id) ? "Remove from wishlist" : "Add to wishlist"}
                     aria-pressed={wishlist.includes(product.id)}
-                    onClick={() => toggleWishlist(product.id)}
+                    onClick={(event) => { event.stopPropagation(); toggleWishlist(product.id); }}
                     type="button"
                   >
                     <Heart
@@ -228,7 +438,7 @@ function App() {
                       fill={wishlist.includes(product.id) ? "currentColor" : "none"}
                     />
                   </button>
-                  <button className="quick-add" onClick={() => { setSelectedProduct(product); setSelectedSize(""); setSelectedQuantity(1); }}>Quick view <ArrowUpRight size={15} /></button>
+                  <button className="quick-add" onClick={(event) => { event.stopPropagation(); openProduct(product); }}>View details <ArrowUpRight size={15} /></button>
                 </div>
                 <div className="product-details">
                   <div>
@@ -279,6 +489,8 @@ function App() {
             Find your pair <ChevronRight size={18} />
           </a>
         </section>
+          </>
+        )}
       </main>
 
       <footer className="footer">
@@ -291,6 +503,7 @@ function App() {
         </div>
         <div className="footer-bottom">
           <span>© 2026 SneakersHub 254. All rights reserved.</span>
+          <a href="/admin" className="footer-admin-link">Store Admin</a>
           <span>Made for sneaker lovers in Kenya 🇰🇪</span>
         </div>
       </footer>
@@ -356,74 +569,6 @@ function App() {
               </>
             )}
           </aside>
-        </div>
-      )}
-
-      {selectedProduct && (
-        <div className="quick-view-overlay" onClick={() => setSelectedProduct(null)}>
-          <div className="quick-view-modal" onClick={(event) => event.stopPropagation()}>
-            <button className="quick-view-close" onClick={() => setSelectedProduct(null)} aria-label="Close">×</button>
-            <img src={selectedProduct.image} alt={selectedProduct.name} />
-            <div className="quick-view-info">
-              <span className="eyebrow">{selectedProduct.category}</span>
-              <h2>{selectedProduct.name}</h2>
-              <strong>{formatPrice(selectedProduct.price)}</strong>
-              <p className="product-description">
-                A versatile pair for everyday outfits, casual outings and
-                comfortable everyday style.
-              </p>
-              <p>Select your shoe size:</p>
-              <div className="size-options">
-                {[38, 39, 40, 41, 42, 43, 44].map((size) => (
-                  <button
-                    key={size}
-                    className={selectedSize === size ? "selected" : ""}
-                    onClick={() => setSelectedSize(size)}
-                  >
-                    {size}
-                  </button>
-                ))}
-              </div>
-
-              <p className="quantity-label">Quantity</p>
-              <div className="quantity-selector">
-                <button
-                  onClick={() => setSelectedQuantity((quantity) => Math.max(1, quantity - 1))}
-                  disabled={selectedQuantity <= 1}
-                  aria-label="Decrease quantity"
-                >−</button>
-                <span>{selectedQuantity}</span>
-                <button
-                  onClick={() => setSelectedQuantity((quantity) => Math.min(10, quantity + 1))}
-                  disabled={selectedQuantity >= 10}
-                  aria-label="Increase quantity"
-                >+</button>
-              </div>
-
-              <div className="product-delivery-note">
-                <Truck size={18} />
-                <span>Delivery available across Kenya. Charges confirmed at checkout.</span>
-              </div>
-
-              <button
-                className="primary-button quick-view-add"
-                disabled={!selectedSize}
-                onClick={() => {
-                  setCart((currentCart) => [...currentCart, {
-                    ...selectedProduct,
-                    size: selectedSize,
-                    quantity: selectedQuantity
-                  }]);
-                  setSelectedProduct(null);
-                  setSelectedSize("");
-                  setSelectedQuantity(1);
-                }}
-              >
-                Add to bag <ShoppingBag size={18} />
-              </button>
-              {!selectedSize && <small>Please select a size first.</small>}
-            </div>
-          </div>
         </div>
       )}
 

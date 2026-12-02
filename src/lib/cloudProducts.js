@@ -235,12 +235,45 @@ export async function saveCloudProduct(productData, existingProduct = null) {
       }
     }
 
-    const products = await getCloudProducts();
-    const savedProduct = products.find((item) => item.id === productId);
+    const savedImages = await Promise.all(
+      imagePaths.map(async (path) => {
+        const { data, error: imageError } = await supabase.storage
+          .from(BUCKET)
+          .createSignedUrl(path, SIGNED_URL_SECONDS);
 
-    if (!savedProduct) {
-      throw new Error("Product saved, but could not be reloaded.");
-    }
+        if (imageError) {
+          console.error("Could not create product image URL:", imageError);
+          return {
+            id: path,
+            path,
+            preview: "/sneaker-placeholder.svg",
+          };
+        }
+
+        return {
+          id: path,
+          path,
+          preview: data.signedUrl,
+        };
+      })
+    );
+
+    const savedProduct = mapProduct(
+      {
+        id: productId,
+        name: productData.name.trim(),
+        description: existingProduct?.description || "",
+        category: productData.category,
+        price: Number(productData.price),
+        status: existingProduct?.status || "Draft",
+        primary_image_index: primaryIndex,
+      },
+      sizes.map((item) => ({
+        size: String(item.size),
+        stock: Number(item.stock),
+      })),
+      savedImages
+    );
 
     return savedProduct;
   } catch (error) {

@@ -27,6 +27,7 @@ const money = (amount) => `KSh ${amount.toLocaleString("en-KE")}`;
 function AdminDashboard({ onSignOut }) {
   const [products, setProducts] = useState([]);
   const [productsLoading, setProductsLoading] = useState(true);
+  const [productSaving, setProductSaving] = useState(false);
   const [activePage, setActivePage] = useState("Overview");
   const [showForm, setShowForm] = useState(false);
   const [editingProductId, setEditingProductId] = useState(null);
@@ -157,6 +158,7 @@ function AdminDashboard({ onSignOut }) {
 
   async function addProduct(event) {
     event.preventDefault();
+    if (productSaving) return;
 
     const availableSizes = Object.entries(newProduct.sizeStock)
       .filter(([, quantity]) => quantity !== "" && Number(quantity) > 0)
@@ -192,6 +194,8 @@ function AdminDashboard({ onSignOut }) {
       primaryImageIndex,
     };
 
+    setProductSaving(true);
+
     try {
       const savedProduct = await saveCloudProduct(
         productData,
@@ -211,6 +215,8 @@ function AdminDashboard({ onSignOut }) {
       console.error("Could not save cloud product:", error);
       alert(error.message || "The product could not be saved. Please try again.");
       return;
+    } finally {
+      setProductSaving(false);
     }
 
     setEditingProductId(null);
@@ -516,14 +522,14 @@ function AdminDashboard({ onSignOut }) {
       </main>
 
       {showForm && (
-        <div className="admin-form-backdrop" onClick={() => setShowForm(false)}>
+        <div className="admin-form-backdrop" onClick={() => !productSaving && setShowForm(false)}>
           <form className="admin-product-form" onSubmit={addProduct} onClick={(event) => event.stopPropagation()}>
             <div className="admin-form-heading">
               <div>
                 <span className="admin-eyebrow">CATALOGUE MANAGEMENT</span>
                 <h2>{editingProductId !== null ? "Edit product" : "Add a product"}</h2>
               </div>
-              <button type="button" onClick={() => setShowForm(false)}><X size={21} /></button>
+              <button type="button" onClick={() => setShowForm(false)} disabled={productSaving}><X size={21} /></button>
             </div>
 
             <div className="admin-photo-section">
@@ -606,7 +612,7 @@ function AdminDashboard({ onSignOut }) {
               )}
 
               <p className="admin-photo-note">
-                Photos are saved in this browser. Cloud storage and access across devices will be connected in the live store.
+                Product photos are uploaded to secure store cloud storage.
               </p>
             </div>
 
@@ -677,12 +683,12 @@ function AdminDashboard({ onSignOut }) {
               </div>
             </div>
 
-            <p className="admin-form-note">New products are added as drafts in this demo. Nothing is saved to a database yet.</p>
+            <p className="admin-form-note">Products are saved as drafts. Publish a product when it is ready for customers.</p>
 
             <div className="admin-form-actions">
-              <button type="button" onClick={() => setShowForm(false)}>Cancel</button>
-              <button type="submit" className="admin-primary-button">
-                {editingProductId !== null ? "Save changes" : "Add draft product"}
+              <button type="button" onClick={() => setShowForm(false)} disabled={productSaving}>Cancel</button>
+              <button type="submit" className="admin-primary-button" disabled={productSaving}>
+                {productSaving ? "Saving..." : editingProductId !== null ? "Save changes" : "Add draft product"}
               </button>
             </div>
           </form>

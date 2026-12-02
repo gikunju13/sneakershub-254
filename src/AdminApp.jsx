@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react";
+import { getCloudProducts, saveCloudProduct, updateCloudProductStatus, deleteCloudProduct } from "./lib/cloudProducts";
 import { supabase } from "./lib/supabase";
 import {
   LayoutDashboard,

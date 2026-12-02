@@ -19,19 +19,7 @@ import {
   ChevronLeft,
   ChevronRight,
 } from "lucide-react";
-import {
-  getProducts,
-  saveProduct,
-  deleteProduct as deleteStoredProduct,
-} from "./lib/productStore";
 import "./Admin.css";
-
-const initialProducts = [
-  { id: 1, name: "Street Classic", category: "Everyday Sneakers", price: 2800, stock: 24, status: "Published" },
-  { id: 2, name: "Urban Runner", category: "Running & Lifestyle", price: 3200, stock: 18, status: "Published" },
-  { id: 3, name: "Daily Motion", category: "Casual Sneakers", price: 2500, stock: 12, status: "Published" },
-  { id: 4, name: "Court Essential", category: "Streetwear", price: 3500, stock: 0, status: "Draft" },
-];
 
 const money = (amount) => `KSh ${amount.toLocaleString("en-KE")}`;
 
@@ -61,38 +49,33 @@ function AdminDashboard({ onSignOut }) {
   });
 
   useEffect(() => {
-    async function loadStoredProducts() {
+    let active = true;
+
+    async function loadCloudCatalogue() {
       try {
-        let storedProducts = await getProducts();
+        const cloudProducts = await getCloudProducts();
 
-        if (storedProducts.length === 0) {
-          for (const product of initialProducts) {
-            await saveProduct(product);
-          }
-
-          storedProducts = await getProducts();
+        if (active) {
+          setProducts(cloudProducts);
         }
-
-        const productsWithPreviews = storedProducts.map((product) => ({
-          ...product,
-          images: (product.images || []).map((image) => ({
-            ...image,
-            preview: image.file
-              ? URL.createObjectURL(image.file)
-              : image.preview,
-          })),
-        }));
-
-        setProducts(productsWithPreviews);
       } catch (error) {
-        console.error("Could not load saved products:", error);
-        alert("Could not load products from local storage.");
+        console.error("Could not load cloud products:", error);
+
+        if (active) {
+          alert("Could not load products from the cloud. Please refresh and try again.");
+        }
       } finally {
-        setProductsLoading(false);
+        if (active) {
+          setProductsLoading(false);
+        }
       }
     }
 
-    loadStoredProducts();
+    loadCloudCatalogue();
+
+    return () => {
+      active = false;
+    };
   }, []);
 
   function handleImageUpload(event) {
@@ -194,53 +177,38 @@ function AdminDashboard({ onSignOut }) {
       (product) => product.id === editingProductId
     );
 
-    const savedImages = productImages.length > 0
-      ? productImages.map(({ id, file, preview }) => ({ id, file, preview }))
-      : existingProduct?.images || [];
-
-    const savedPrimaryImageIndex = productImages.length > 0
-      ? primaryImageIndex
-      : existingProduct?.primaryImageIndex || 0;
-
     const productData = {
       name: newProduct.name.trim(),
       category: newProduct.category,
       price: Number(newProduct.price),
-      stock: totalStock,
       sizes: availableSizes,
-      images: savedImages,
-      primaryImageIndex: savedPrimaryImageIndex,
+      images: productImages.map(({ id, file, preview, path }) => ({
+        id,
+        file,
+        preview,
+        path,
+      })),
+      primaryImageIndex,
     };
 
     try {
+      const savedProduct = await saveCloudProduct(
+        productData,
+        existingProduct || null
+      );
+
       if (editingProductId !== null) {
-        const updatedProduct = {
-          ...existingProduct,
-          ...productData,
-        };
-
-        await saveProduct(updatedProduct);
-
         setProducts((current) =>
           current.map((product) =>
-            product.id === editingProductId
-              ? updatedProduct
-              : product
+            product.id === editingProductId ? savedProduct : product
           )
         );
       } else {
-        const newProductRecord = {
-          id: Date.now(),
-          ...productData,
-          status: "Draft",
-        };
-
-        await saveProduct(newProductRecord);
-        setProducts((current) => [...current, newProductRecord]);
+        setProducts((current) => [...current, savedProduct]);
       }
     } catch (error) {
-      console.error("Could not save product:", error);
-      alert("The product could not be saved. Please try again.");
+      console.error("Could not save cloud product:", error);
+      alert(error.message || "The product could not be saved. Please try again.");
       return;
     }
 
@@ -305,16 +273,16 @@ function AdminDashboard({ onSignOut }) {
     const product = products.find((item) => item.id === productId);
     if (!product) return;
 
-    const updatedProduct = {
-      ...product,
-      status: product.status === "Published" ? "Draft" : "Published",
-    };
+    const nextStatus =
+      product.status === "Published" ? "Draft" : "Published";
 
     try {
-      await saveProduct(updatedProduct);
+      await updateCloudProductStatus(productId, nextStatus);
       setProducts((current) =>
         current.map((item) =>
-          item.id === productId ? updatedProduct : item
+          item.id === productId
+            ? { ...item, status: nextStatus }
+            : item
         )
       );
     } catch (error) {
@@ -331,7 +299,7 @@ function AdminDashboard({ onSignOut }) {
     if (!confirmed) return;
 
     try {
-      await deleteStoredProduct(productId);
+      await deleteCloudProduct(productId);
       setProducts((current) =>
         current.filter((product) => product.id !== productId)
       );
@@ -734,6 +702,8 @@ function AdminApp() {
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [recoveryMode, setRecoveryMode] = useState(false);
+  const [forgotPasswordMode, setForgotPasswordMode] = useState(false);
+  const [recoveryEmailSent, setRecoveryEmailSent] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [authError, setAuthError] = useState("");
 
@@ -772,6 +742,11 @@ function AdminApp() {
   }, []);
 
   useEffect(() => {
+    if (recoveryMode) {
+      setRoleChecking(false);
+      return;
+    }
+
     if (!session?.user?.id) {
       setIsAdmin(false);
       setRoleChecking(false);
@@ -813,7 +788,7 @@ function AdminApp() {
     return () => {
       active = false;
     };
-  }, [session?.user?.id]);
+  }, [session?.user?.id, recoveryMode]);
 
   async function handleLogin(event) {
     event.preventDefault();
@@ -827,6 +802,33 @@ function AdminApp() {
 
     if (error) {
       setAuthError(error.message);
+    }
+
+    setSubmitting(false);
+  }
+
+  async function handleForgotPassword(event) {
+    event.preventDefault();
+    setAuthError("");
+
+    if (!email.trim()) {
+      setAuthError("Enter your account email address first.");
+      return;
+    }
+
+    setSubmitting(true);
+
+    const { error } = await supabase.auth.resetPasswordForEmail(
+      email.trim(),
+      {
+        redirectTo: "https://sneakershub-254.vercel.app/admin",
+      }
+    );
+
+    if (error) {
+      setAuthError(error.message);
+    } else {
+      setRecoveryEmailSent(true);
     }
 
     setSubmitting(false);
@@ -882,6 +884,66 @@ function AdminApp() {
       <div className="admin-auth-screen">
         <div className="admin-auth-card">
           <p>Checking store access...</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (forgotPasswordMode) {
+    return (
+      <div className="admin-auth-screen">
+        <div className="admin-auth-card">
+          <div className="admin-auth-brand">SNEAKERSHUB 254</div>
+          <h1>Reset your password</h1>
+          <p>Enter your administrator email address and we'll send you a password reset link.</p>
+
+          {recoveryEmailSent ? (
+            <>
+              <p>Check your inbox for a password reset link. If an account exists for that address, an email will arrive shortly.</p>
+              <button
+                type="button"
+                className="admin-auth-text-button"
+                onClick={() => {
+                  setForgotPasswordMode(false);
+                  setRecoveryEmailSent(false);
+                  setAuthError("");
+                }}
+              >
+                Back to sign in
+              </button>
+            </>
+          ) : (
+            <form onSubmit={handleForgotPassword}>
+              <label>
+                Email address
+                <input
+                  type="email"
+                  value={email}
+                  onChange={(event) => setEmail(event.target.value)}
+                  placeholder="you@example.com"
+                  autoComplete="username"
+                  required
+                />
+              </label>
+
+              {authError && <div className="admin-auth-error">{authError}</div>}
+
+              <button type="submit" disabled={submitting}>
+                {submitting ? "Sending link..." : "Send reset link"}
+              </button>
+
+              <button
+                type="button"
+                className="admin-auth-text-button"
+                onClick={() => {
+                  setForgotPasswordMode(false);
+                  setAuthError("");
+                }}
+              >
+                Back to sign in
+              </button>
+            </form>
+          )}
         </div>
       </div>
     );
@@ -977,6 +1039,18 @@ function AdminApp() {
 
           <button type="submit" disabled={submitting}>
             {submitting ? "Signing in..." : "Sign in"}
+          </button>
+
+          <button
+            type="button"
+            className="admin-auth-text-button"
+            onClick={() => {
+              setForgotPasswordMode(true);
+              setRecoveryEmailSent(false);
+              setAuthError("");
+            }}
+          >
+            Forgot password?
           </button>
         </form>
 

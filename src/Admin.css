@@ -1141,3 +1141,20 @@
   background: #f4f4f2;
   color: #171717;
 }
+
+.admin-auth-card form .admin-auth-text-button,
+.admin-auth-card > .admin-auth-text-button {
+  min-height: auto;
+  margin-top: 0;
+  padding: 4px;
+  background: transparent;
+  color: #55554f;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.admin-auth-card form .admin-auth-text-button:hover,
+.admin-auth-card > .admin-auth-text-button:hover {
+  color: #171717;
+  text-decoration: underline;
+}

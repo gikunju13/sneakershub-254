@@ -1,5 +1,5 @@
 import { useState, useEffect } from "react";
-import { getProducts } from "./lib/productStore";
+import { getCloudProducts } from "./lib/cloudProducts";
 
 import {
   Search,
@@ -17,13 +17,6 @@ import "./App.css";
 
 const fallbackProducts = [];
 
-const demoImages = {
-  1: "/demo-sneakers/street-high-top.jpg",
-  2: "/demo-sneakers/black-runner.jpg",
-  3: "/demo-sneakers/classic-white.jpg",
-  4: "/demo-sneakers/green-low-top.jpg",
-};
-
 const formatPrice = (price) =>
   `KSh ${price.toLocaleString("en-KE")}`;
 
@@ -31,32 +24,27 @@ function App() {
   const [products, setProducts] = useState(fallbackProducts);
 
   useEffect(() => {
+    let active = true;
+
     async function loadProducts() {
       try {
-        const storedProducts = await getProducts();
+        const cloudProducts = await getCloudProducts();
 
-        const publishedProducts = storedProducts
-          .filter((product) => product.status === "Published")
-          .map((product) => {
-            const mainImage =
-              product.images?.[product.primaryImageIndex] ||
-              product.images?.[0];
-
-            return {
-              ...product,
-              image: mainImage?.file
-                ? URL.createObjectURL(mainImage.file)
-                : mainImage?.preview || product.image || demoImages[product.id] || "/sneaker-placeholder.svg",
-            };
-          });
-
-        setProducts(publishedProducts);
+        if (active) {
+          setProducts(
+            cloudProducts.filter((product) => product.status === "Published")
+          );
+        }
       } catch (error) {
         console.error("Could not load storefront products:", error);
       }
     }
 
     loadProducts();
+
+    return () => {
+      active = false;
+    };
   }, []);
 
   const [selectedProduct, setSelectedProduct] = useState(null);

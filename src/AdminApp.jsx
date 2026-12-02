@@ -24,7 +24,7 @@ import "./Admin.css";
 const money = (amount) => `KSh ${amount.toLocaleString("en-KE")}`;
 
 function AdminDashboard({ onSignOut }) {
-  const [products, setProducts] = useState(initialProducts);
+  const [products, setProducts] = useState([]);
   const [productsLoading, setProductsLoading] = useState(true);
   const [activePage, setActivePage] = useState("Overview");
   const [showForm, setShowForm] = useState(false);

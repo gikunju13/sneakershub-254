@@ -879,7 +879,7 @@ function AdminApp() {
     setIsAdmin(false);
   }
 
-  if (authChecking || (session && (roleChecking || !isAdmin) && !authError)) {
+  if (!recoveryMode && (authChecking || (session && (roleChecking || !isAdmin) && !authError))) {
     return (
       <div className="admin-auth-screen">
         <div className="admin-auth-card">

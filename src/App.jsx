@@ -1,5 +1,6 @@
 import { useState, useEffect } from "react";
 import { getCloudProducts } from "./lib/cloudProducts";
+import { getCachedProducts, cacheProducts } from "./lib/productStore";
 
 import {
   Search,
@@ -28,12 +29,29 @@ function App() {
 
     async function loadProducts() {
       try {
-        const cloudProducts = await getCloudProducts();
+        const cachedProducts = await getCachedProducts();
 
-        if (active) {
-          setProducts(
-            cloudProducts.filter((product) => product.status === "Published")
-          );
+        if (active && cachedProducts.length > 0) {
+          setProducts(cachedProducts);
+        }
+      } catch (error) {
+        console.error("Could not load cached products:", error);
+      }
+
+      try {
+        const cloudProducts = await getCloudProducts();
+        const publishedProducts = cloudProducts.filter(
+          (product) => product.status === "Published"
+        );
+
+        if (!active) return;
+
+        setProducts(publishedProducts);
+
+        try {
+          await cacheProducts(publishedProducts);
+        } catch (cacheError) {
+          console.error("Could not update product cache:", cacheError);
         }
       } catch (error) {
         console.error("Could not load storefront products:", error);

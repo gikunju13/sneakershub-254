@@ -135,6 +135,7 @@ export async function saveCloudProduct(productData, existingProduct = null) {
         .from("products")
         .insert({
           name: productData.name.trim(),
+          description: productData.description?.trim() || "",
           category: productData.category,
           price: Number(productData.price),
           status: "Draft",
@@ -203,6 +204,7 @@ export async function saveCloudProduct(productData, existingProduct = null) {
 
     const updates = {
       name: productData.name.trim(),
+      description: productData.description?.trim() || "",
       category: productData.category,
       price: Number(productData.price),
       image_paths: imagePaths,
@@ -262,7 +264,7 @@ export async function saveCloudProduct(productData, existingProduct = null) {
       {
         id: productId,
         name: productData.name.trim(),
-        description: existingProduct?.description || "",
+        description: productData.description?.trim() || "",
         category: productData.category,
         price: Number(productData.price),
         status: existingProduct?.status || "Draft",

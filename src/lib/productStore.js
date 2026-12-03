@@ -71,3 +71,38 @@ export async function deleteProduct(id) {
     };
   });
 }
+
+export async function getCachedProducts() {
+  const products = await getProducts();
+  return products.filter((product) => product.status === "Published");
+}
+
+export async function cacheProducts(products) {
+  const database = await openDatabase();
+
+  return new Promise((resolve, reject) => {
+    const transaction = database.transaction(STORE_NAME, "readwrite");
+    const store = transaction.objectStore(STORE_NAME);
+
+    store.clear();
+
+    products
+      .filter((product) => product.status === "Published")
+      .forEach((product) => store.put(product));
+
+    transaction.oncomplete = () => {
+      database.close();
+      resolve();
+    };
+
+    transaction.onerror = () => {
+      database.close();
+      reject(transaction.error);
+    };
+
+    transaction.onabort = () => {
+      database.close();
+      reject(transaction.error);
+    };
+  });
+}

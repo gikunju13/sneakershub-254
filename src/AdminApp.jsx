@@ -37,6 +37,7 @@ function AdminDashboard({ onSignOut }) {
   const [search, setSearch] = useState("");
   const [newProduct, setNewProduct] = useState({
     name: "",
+    description: "",
     category: "Everyday Sneakers",
     price: "",
     sizeStock: {
@@ -182,6 +183,7 @@ function AdminDashboard({ onSignOut }) {
 
     const productData = {
       name: newProduct.name.trim(),
+      description: newProduct.description.trim(),
       category: newProduct.category,
       price: Number(newProduct.price),
       sizes: availableSizes,
@@ -225,6 +227,7 @@ function AdminDashboard({ onSignOut }) {
 
     setNewProduct({
       name: "",
+      description: "",
       category: "Everyday Sneakers",
       price: "",
       sizeStock: {
@@ -265,6 +268,7 @@ function AdminDashboard({ onSignOut }) {
 
     setNewProduct({
       name: product.name,
+      description: product.description || "",
       category: product.category,
       price: String(product.price),
       sizeStock,
@@ -623,6 +627,16 @@ function AdminDashboard({ onSignOut }) {
                 value={newProduct.name}
                 onChange={(event) => setNewProduct({ ...newProduct, name: event.target.value })}
                 placeholder="e.g. Everyday Runner"
+              />
+            </label>
+
+            <label>
+              Product description
+              <textarea
+                rows={4}
+                value={newProduct.description}
+                onChange={(event) => setNewProduct({ ...newProduct, description: event.target.value })}
+                placeholder="Describe the sneaker, its style, comfort and features..."
               />
             </label>
 

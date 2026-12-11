@@ -1,6 +1,7 @@
-import { useState, useEffect } from "react";
-import { getCloudProducts } from "./lib/cloudProducts";
+import { useState, useEffect, useRef } from "react";
+import { getCloudProducts, getCloudProductStock } from "./lib/cloudProducts";
 import { getCachedProducts, cacheProducts } from "./lib/productStore";
+import OrderTracking from "./components/OrderTracking";
 
 import {
   Search,
@@ -20,6 +21,154 @@ const fallbackProducts = [];
 
 const formatPrice = (price) =>
   `KSh ${price.toLocaleString("en-KE")}`;
+
+const SAVED_TRACKING_ORDERS_KEY = "sneakershub.saved-tracking-orders.v1";
+
+function readSavedTrackingOrders() {
+  try {
+    const saved = JSON.parse(
+      window.localStorage.getItem(SAVED_TRACKING_ORDERS_KEY) || "[]"
+    );
+    if (!Array.isArray(saved)) return [];
+    return saved.filter((entry) =>
+      entry &&
+      typeof entry.order_number === "string" &&
+      entry.order_number.trim().length > 0 &&
+      typeof entry.tracking_path === "string" &&
+      /^\/#\/track\/[A-Za-z0-9_-]{43}$/.test(entry.tracking_path)
+    ).slice(0, 10);
+  } catch {
+    return [];
+  }
+}
+
+function saveTrackingOrder(orderNumber, trackingPath) {
+  if (
+    typeof orderNumber !== "string" ||
+    !orderNumber.trim() ||
+    typeof trackingPath !== "string" ||
+    !/^\/#\/track\/[A-Za-z0-9_-]{43}$/.test(trackingPath)
+  ) return false;
+
+  try {
+    const existing = readSavedTrackingOrders();
+    const updated = [
+      {
+        order_number: orderNumber.trim(),
+        tracking_path: trackingPath,
+        saved_at: new Date().toISOString(),
+      },
+      ...existing.filter((entry) => entry.order_number !== orderNumber.trim()),
+    ].slice(0, 10);
+
+    window.localStorage.setItem(SAVED_TRACKING_ORDERS_KEY, JSON.stringify(updated));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function checkoutErrorMessage(result, status) {
+  switch (result?.code) {
+    case "INVALID_CHECKOUT_REQUEST":
+      return "Your checkout request could not be validated. Refresh the page and try again.";
+    case "INVALID_IDEMPOTENCY_KEY":
+      return "Your checkout session could not be validated. Refresh the page and try again.";
+    case "IDEMPOTENCY_KEY_REUSED":
+    case "IDEMPOTENCY_KEY_REVOKED":
+      return "This checkout session has already been used or is no longer valid. Please contact the store before placing another order.";
+    case "SECURITY_VERIFICATION_REQUIRED":
+      return "Complete the security verification before placing your order.";
+    case "INVALID_PHONE":
+      return "Enter a valid Kenyan phone number, such as 0712345678 or 254712345678.";
+    case "INVALID_EMAIL":
+      return "Check your email address and enter it in a valid format.";
+    case "INVALID_DELIVERY_INSTRUCTIONS":
+      return "Your delivery instructions are too long or invalid. Shorten them and try again.";
+    case "INVALID_CART_ITEM":
+      return "One of the items in your bag has invalid size or quantity details. Review your bag.";
+    case "DUPLICATE_CART_ITEMS":
+      return "Your bag contains the same product and size more than once. Review your bag.";
+    case "INSUFFICIENT_STOCK": {
+      const product = typeof result.product === "string" ? result.product : "This product";
+      const size = typeof result.size === "string" ? result.size : "selected";
+      return `${product}, size ${size}: there isn't enough available stock for your requested quantity. Reduce the quantity or remove this item from your bag.`;
+    }
+    case "ITEM_UNAVAILABLE":
+      return "A product or selected size is no longer available. Remove it from your bag or choose another size.";
+    case "INVALID_CUSTOMER_DETAILS":
+      return "Some required delivery details are missing. Check your name, phone number and delivery address.";
+    case "INVALID_CART":
+      return "Your shopping bag needs attention. Review the products, sizes and quantities before trying again.";
+    case "INVALID_QUANTITY":
+      return "The requested quantity is too large. Update the quantity and try again.";
+    case "ORDER_REJECTED":
+      return "We couldn't reserve the items in your bag. Review your products and sizes, then try again.";
+    default:
+      if (status === 403) {
+        return "Security verification failed or expired. Please complete the check again.";
+      }
+      if (status === 503) {
+        return "Secure checkout is temporarily unavailable. Please try again shortly.";
+      }
+      if (status === 400) {
+        return "We couldn't validate your checkout details. Check your delivery information and shopping bag.";
+      }
+      return "We couldn't submit your order right now. Your shopping bag is unchanged. Please try again shortly.";
+  }
+}
+
+const CHECKOUT_IDEMPOTENCY_STORAGE_KEY =
+  "sneakershub.checkout.idempotency.v1";
+
+function getCheckoutIdempotencyToken() {
+  try {
+    const existing = window.sessionStorage.getItem(
+      CHECKOUT_IDEMPOTENCY_STORAGE_KEY
+    );
+
+    if (existing !== null) {
+      if (!/^[A-Za-z0-9_-]{43}$/.test(existing)) {
+        throw new Error("CHECKOUT_SESSION_INVALID");
+      }
+
+      return existing;
+    }
+
+    if (!window.crypto?.getRandomValues) {
+      throw new Error("CHECKOUT_SESSION_UNAVAILABLE");
+    }
+
+    const bytes = window.crypto.getRandomValues(new Uint8Array(32));
+    const token = btoa(String.fromCharCode(...bytes))
+      .replace(/\+/g, "-")
+      .replace(/\//g, "_")
+      .replace(/=+$/g, "");
+
+    window.sessionStorage.setItem(
+      CHECKOUT_IDEMPOTENCY_STORAGE_KEY,
+      token
+    );
+
+    if (
+      window.sessionStorage.getItem(CHECKOUT_IDEMPOTENCY_STORAGE_KEY) !==
+      token
+    ) {
+      throw new Error("CHECKOUT_SESSION_UNAVAILABLE");
+    }
+
+    return token;
+  } catch (error) {
+    if (
+      error.message === "CHECKOUT_SESSION_INVALID" ||
+      error.message === "CHECKOUT_SESSION_UNAVAILABLE"
+    ) {
+      throw error;
+    }
+
+    throw new Error("CHECKOUT_SESSION_UNAVAILABLE");
+  }
+}
 
 function App() {
   const [products, setProducts] = useState(fallbackProducts);
@@ -65,10 +214,155 @@ function App() {
     };
   }, []);
 
+  const productIdsKey = products.map((product) => String(product.id)).join(",");
+
+  useEffect(() => {
+    const productIds = productIdsKey ? productIdsKey.split(",") : [];
+
+    if (productIds.length === 0) return undefined;
+
+    let active = true;
+    let refreshing = false;
+
+    async function refreshStock() {
+      if (
+        !active ||
+        document.visibilityState !== "visible" ||
+        refreshing
+      ) {
+        return;
+      }
+
+      refreshing = true;
+
+      try {
+        const rows = await getCloudProductStock(productIds);
+
+        if (!active) return;
+
+        const rowsByProduct = new Map();
+
+        for (const row of rows) {
+          const key = String(row.product_id);
+
+          if (!rowsByProduct.has(key)) {
+            rowsByProduct.set(key, []);
+          }
+
+          rowsByProduct.get(key).push(row);
+        }
+
+        setProducts((currentProducts) => {
+          let changed = false;
+
+          const nextProducts = currentProducts.map((product) => {
+            if (!rowsByProduct.has(String(product.id))) {
+              return product;
+            }
+
+            const nextSizes = rowsByProduct.get(String(product.id))
+              .map(({ size, stock, reserved_stock }) => {
+                const physicalStock = Number(stock);
+                const reservedStock = Number(reserved_stock);
+
+                return {
+                  size,
+                  stock: physicalStock,
+                  reservedStock,
+                  availableStock: Math.max(
+                    0,
+                    physicalStock - reservedStock
+                  ),
+                };
+              });
+
+            const currentSizes = product.sizes || [];
+
+            const sizesChanged =
+              currentSizes.length !== nextSizes.length ||
+              nextSizes.some((nextSize) => {
+                const currentSize = currentSizes.find(
+                  (item) => String(item.size) === String(nextSize.size)
+                );
+
+                return (
+                  !currentSize ||
+                  Number(currentSize.stock) !== nextSize.stock ||
+                  Number(currentSize.reservedStock) !== nextSize.reservedStock ||
+                  Number(currentSize.availableStock ?? currentSize.stock) !==
+                    nextSize.availableStock
+                );
+              });
+
+            if (!sizesChanged) return product;
+
+            changed = true;
+
+            return {
+              ...product,
+              sizes: nextSizes,
+              stock: nextSizes.reduce(
+                (total, item) => total + item.stock,
+                0
+              ),
+              availableStock: nextSizes.reduce(
+                (total, item) => total + item.availableStock,
+                0
+              ),
+            };
+          });
+
+          return changed ? nextProducts : currentProducts;
+        });
+      } catch (error) {
+        console.error("Could not refresh storefront stock:", error);
+      } finally {
+        refreshing = false;
+      }
+    }
+
+    const intervalId = window.setInterval(refreshStock, 60_000);
+
+    document.addEventListener("visibilitychange", refreshStock);
+    refreshStock();
+
+    return () => {
+      active = false;
+      window.clearInterval(intervalId);
+      document.removeEventListener("visibilitychange", refreshStock);
+    };
+  }, [productIdsKey]);
+
   const [productRouteId, setProductRouteId] = useState(() => {
     const match = window.location.pathname.match(/^\/product\/(\d+)\/?$/);
     return match ? match[1] : null;
   });
+  const [trackingToken, setTrackingToken] = useState(() => {
+    const match = window.location.hash.match(/^#\/track\/([A-Za-z0-9_-]{43})\/?$/);
+    return match ? match[1] : null;
+  });
+  const [savedTrackingOrders, setSavedTrackingOrders] = useState(readSavedTrackingOrders);
+  const [trackingPickerOpen, setTrackingPickerOpen] = useState(false);
+  const [trackingStorageWarning, setTrackingStorageWarning] = useState(false);
+
+  function openTrackingOrder(trackingPath) {
+    const match = typeof trackingPath === "string"
+      ? trackingPath.match(/^\/#\/track\/([A-Za-z0-9_-]{43})$/)
+      : null;
+    if (!match) return;
+    window.history.pushState({}, "", trackingPath);
+    setTrackingToken(match[1]);
+    setTrackingPickerOpen(false);
+    setCartOpen(false);
+    setCheckoutOpen(false);
+    setProductRouteId(null);
+    window.scrollTo(0, 0);
+  }
+
+  function openTrackingPicker() {
+    setSavedTrackingOrders(readSavedTrackingOrders());
+    setTrackingPickerOpen(true);
+  }
   const [selectedGalleryImage, setSelectedGalleryImage] = useState(0);
   const [selectedSize, setSelectedSize] = useState("");
   const [selectedQuantity, setSelectedQuantity] = useState(1);
@@ -77,9 +371,79 @@ function App() {
   const [cartOpen, setCartOpen] = useState(false);
   const [checkoutOpen, setCheckoutOpen] = useState(false);
   const [orderPlaced, setOrderPlaced] = useState(false);
+  const [orderResult, setOrderResult] = useState(null);
+  const [checkoutSubmitting, setCheckoutSubmitting] = useState(false);
+  const [checkoutError, setCheckoutError] = useState("");
+  const [turnstileToken, setTurnstileToken] = useState("");
+  const turnstileContainerRef = useRef(null);
+  const turnstileWidgetIdRef = useRef(null);
   const [searchTerm, setSearchTerm] = useState("");
   const [selectedCategory, setSelectedCategory] = useState("all");
   const [priceRange, setPriceRange] = useState("all");
+
+  useEffect(() => {
+    if (!checkoutOpen || orderPlaced) return;
+
+    let cancelled = false;
+    let script = null;
+    let loadHandler = null;
+
+    const renderWidget = () => {
+      if (cancelled || !window.turnstile || !turnstileContainerRef.current) return;
+
+      const siteKey = import.meta.env.VITE_TURNSTILE_SITE_KEY;
+      if (!siteKey) {
+        setCheckoutError("Secure checkout is temporarily unavailable. Please try again later.");
+        return;
+      }
+
+      setTurnstileToken("");
+      turnstileWidgetIdRef.current = window.turnstile.render(turnstileContainerRef.current, {
+        sitekey: siteKey,
+        callback: (token) => {
+          setTurnstileToken(token);
+          setCheckoutError("");
+        },
+        "expired-callback": () => {
+          setTurnstileToken("");
+          setCheckoutError("Security verification expired. Please complete the check again.");
+        },
+        "error-callback": () => {
+          setTurnstileToken("");
+          setCheckoutError("Security verification could not be completed. Please try again.");
+        },
+      });
+    };
+
+    const scriptUrl = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
+    script = document.querySelector(`script[src="${scriptUrl}"]`);
+
+    if (window.turnstile) {
+      renderWidget();
+    } else if (script) {
+      loadHandler = renderWidget;
+      script.addEventListener("load", loadHandler);
+    } else {
+      script = document.createElement("script");
+      script.src = scriptUrl;
+      script.async = true;
+      script.defer = true;
+      script.onload = renderWidget;
+      script.onerror = () => {
+        if (!cancelled) setCheckoutError("Secure checkout could not load. Check your connection and refresh the page.");
+      };
+      document.head.appendChild(script);
+    }
+
+    return () => {
+      cancelled = true;
+      if (script && loadHandler) script.removeEventListener("load", loadHandler);
+      if (turnstileWidgetIdRef.current !== null && window.turnstile) {
+        window.turnstile.remove(turnstileWidgetIdRef.current);
+        turnstileWidgetIdRef.current = null;
+      }
+    };
+  }, [checkoutOpen, orderPlaced]);
 
   const selectedProduct = products.find(
     (product) => String(product.id) === productRouteId
@@ -87,12 +451,18 @@ function App() {
 
   useEffect(() => {
     const handleHistoryChange = () => {
-      const match = window.location.pathname.match(/^\/product\/(\d+)\/?$/);
-      setProductRouteId(match ? match[1] : null);
+      const productMatch = window.location.pathname.match(/^\/product\/(\d+)\/?$/);
+      const trackingMatch = window.location.hash.match(/^#\/track\/([A-Za-z0-9_-]{43})\/?$/);
+      setProductRouteId(productMatch ? productMatch[1] : null);
+      setTrackingToken(trackingMatch ? trackingMatch[1] : null);
     };
 
     window.addEventListener("popstate", handleHistoryChange);
-    return () => window.removeEventListener("popstate", handleHistoryChange);
+    window.addEventListener("hashchange", handleHistoryChange);
+    return () => {
+      window.removeEventListener("popstate", handleHistoryChange);
+      window.removeEventListener("hashchange", handleHistoryChange);
+    };
   }, []);
 
   const openProduct = (product) => {
@@ -118,6 +488,172 @@ function App() {
     );
   };
 
+  const handleCheckoutSubmit = async (event) => {
+    event.preventDefault();
+    setCheckoutError("");
+
+    if (checkoutSubmitting) return;
+
+    if (cart.length === 0) {
+      setCheckoutError("Your shopping bag is empty.");
+      return;
+    }
+
+    const unavailableItem = cart.find((item) => {
+      const currentProduct = products.find(
+        (product) => String(product.id) === String(item.id)
+      );
+      const currentSize = currentProduct?.sizes?.find(
+        (sizeItem) => String(sizeItem.size) === String(item.size)
+      );
+      const availableStock = Math.max(
+        0,
+        Number(currentSize?.availableStock ?? currentSize?.stock ?? 0)
+      );
+
+      return !currentSize || availableStock < item.quantity;
+    });
+
+    if (unavailableItem) {
+      const currentProduct = products.find(
+        (product) => String(product.id) === String(unavailableItem.id)
+      );
+      const currentSize = currentProduct?.sizes?.find(
+        (sizeItem) => String(sizeItem.size) === String(unavailableItem.size)
+      );
+      const availableStock = Math.max(
+        0,
+        Number(currentSize?.availableStock ?? currentSize?.stock ?? 0)
+      );
+
+      setCheckoutError(
+        !currentSize || availableStock === 0
+          ? `${unavailableItem.name} in size ${unavailableItem.size} is currently unavailable. Please remove it from your bag.`
+          : `Only ${availableStock} of ${unavailableItem.name} in size ${unavailableItem.size} are currently available. Please update your bag.`
+      );
+      return;
+    }
+
+    if (!turnstileToken) {
+      setCheckoutError("Please complete the security verification.");
+      return;
+    }
+
+    setCheckoutSubmitting(true);
+
+    try {
+      const formData = new FormData(event.currentTarget);
+      const idempotencyToken = getCheckoutIdempotencyToken();
+
+      const payload = {
+        idempotency_token: idempotencyToken,
+        customer_name: formData.get("fullName"),
+        customer_phone: formData.get("phone"),
+        customer_email: formData.get("email") || null,
+        county: formData.get("county"),
+        town: formData.get("town"),
+        delivery_address: formData.get("address"),
+        delivery_instructions: formData.get("instructions") || null,
+        turnstile_token: turnstileToken,
+        items: cart.map((item) => ({
+          product_id: Number(item.id),
+          size: String(item.size),
+          quantity: Number(item.quantity),
+        })),
+      };
+
+      const supabaseUrl = import.meta.env.VITE_SUPABASE_URL;
+      const publishableKey = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
+
+      if (!supabaseUrl || !publishableKey) {
+        throw new Error("CHECKOUT_NOT_CONFIGURED");
+      }
+
+      const response = await fetch(
+        `${supabaseUrl}/functions/v1/create-order`,
+        {
+          method: "POST",
+          headers: {
+            apikey: publishableKey,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify(payload),
+        }
+      );
+
+      const result = await response.json().catch(() => null);
+
+      if (!response.ok) {
+        setCheckoutError(checkoutErrorMessage(result, response.status));
+
+        if (window.turnstile && turnstileWidgetIdRef.current !== null) {
+          window.turnstile.reset(turnstileWidgetIdRef.current);
+          setTurnstileToken("");
+        }
+
+        return;
+      }
+
+      const validOrderNumber =
+        typeof result?.order?.order_number === "string" &&
+        result.order.order_number.trim().length > 0;
+
+      const validTrackingPath =
+        typeof result?.tracking_path === "string" &&
+        /^\/#\/track\/[A-Za-z0-9_-]{43}$/.test(result.tracking_path);
+
+      if (
+        result?.success !== true ||
+        !result.order ||
+        !validOrderNumber ||
+        !validTrackingPath
+      ) {
+        setCheckoutError(
+          "We received an unexpected checkout response. Please contact the store before trying again to avoid placing a duplicate order."
+        );
+        return;
+      }
+
+      try {
+        window.sessionStorage.removeItem(CHECKOUT_IDEMPOTENCY_STORAGE_KEY);
+      } catch (storageError) {
+        console.error("Could not clear completed checkout session:", storageError);
+      }
+
+      const trackingSaved = saveTrackingOrder(
+        result.order.order_number,
+        result.tracking_path
+      );
+      setTrackingStorageWarning(!trackingSaved);
+      setSavedTrackingOrders(readSavedTrackingOrders());
+
+      setOrderResult({
+        ...result.order,
+        tracking_path: result.tracking_path,
+      });
+      setOrderPlaced(true);
+    } catch (error) {
+      console.error("Checkout submission failed:", error);
+
+      setCheckoutError(
+        error.message === "CHECKOUT_NOT_CONFIGURED"
+          ? "Secure checkout is not available right now. Please try again later."
+          : error.message === "CHECKOUT_SESSION_INVALID"
+            ? "Your saved checkout session is invalid. Please contact the store before trying again."
+            : error.message === "CHECKOUT_SESSION_UNAVAILABLE"
+              ? "Secure checkout could not save your session in this browser. Please enable session storage and try again."
+              : "We couldn't connect to checkout. Check your internet connection and try again. Your shopping bag is unchanged."
+      );
+
+      if (window.turnstile && turnstileWidgetIdRef.current !== null) {
+        window.turnstile.reset(turnstileWidgetIdRef.current);
+        setTurnstileToken("");
+      }
+    } finally {
+      setCheckoutSubmitting(false);
+    }
+  };
+
   const filteredProducts = products.filter((product) => {
     const matchesSearch =
       product.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
@@ -136,6 +672,20 @@ function App() {
 
     return matchesSearch && matchesCategory && matchesPrice;
   });
+
+  if (trackingToken) {
+    return (
+      <OrderTracking
+        token={trackingToken}
+        onBack={() => {
+          window.history.pushState({}, "", "/");
+          setTrackingToken(null);
+          setProductRouteId(null);
+          window.scrollTo(0, 0);
+        }}
+      />
+    );
+  }
 
   return (
     <div className="store">
@@ -230,7 +780,7 @@ function App() {
 
                 <div className="product-page-size-heading">
                   <span>Select your shoe size</span>
-                  <span>{selectedProduct.sizes?.filter((item) => Number(item.stock) > 0).length || 0} sizes available</span>
+                  <span>{selectedProduct.sizes?.filter((item) => Number(item.availableStock ?? item.stock) > 0).length || 0} sizes available</span>
                 </div>
 
                 <div className="size-options">
@@ -239,12 +789,12 @@ function App() {
                       key={item.size}
                       type="button"
                       className={String(selectedSize) === String(item.size) ? "selected" : ""}
-                      disabled={Number(item.stock) <= 0}
+                      disabled={Number(item.availableStock ?? item.stock) <= 0}
                       onClick={() => {
                         setSelectedSize(String(item.size));
                         setSelectedQuantity(1);
                       }}
-                      aria-label={`Size ${item.size}, ${item.stock} in stock`}
+                      aria-label={`Size ${item.size}, ${item.availableStock ?? item.stock} available`}
                     >
                       {item.size}
                     </button>
@@ -269,12 +819,12 @@ function App() {
                     onClick={() => {
                       const sizeStock = Number(selectedProduct.sizes?.find(
                         (item) => String(item.size) === String(selectedSize)
-                      )?.stock || 0);
+                      )?.availableStock ?? selectedProduct.sizes?.find((item) => String(item.size) === String(selectedSize))?.stock ?? 0);
                       setSelectedQuantity((quantity) => Math.min(sizeStock, quantity + 1));
                     }}
                     disabled={!selectedSize || selectedQuantity >= Number(selectedProduct.sizes?.find(
                       (item) => String(item.size) === String(selectedSize)
-                    )?.stock || 0)}
+                    )?.availableStock ?? selectedProduct.sizes?.find((item) => String(item.size) === String(selectedSize))?.stock ?? 0)}
                     aria-label="Increase quantity"
                   >+</button>
                 </div>
@@ -290,7 +840,7 @@ function App() {
                   onClick={() => {
                     const sizeStock = Number(selectedProduct.sizes?.find(
                       (item) => String(item.size) === String(selectedSize)
-                    )?.stock || 0);
+                    )?.availableStock ?? selectedProduct.sizes?.find((item) => String(item.size) === String(selectedSize))?.stock ?? 0);
 
                     if (!selectedSize || selectedQuantity > sizeStock || sizeStock <= 0) return;
 
@@ -526,6 +1076,61 @@ function App() {
         </div>
       </footer>
 
+      {trackingPickerOpen && (
+        <div className="tracking-picker-overlay" onClick={() => setTrackingPickerOpen(false)}>
+          <section
+            className="tracking-picker"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="tracking-picker-title"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <button
+              type="button"
+              className="tracking-picker-dismiss"
+              onClick={() => setTrackingPickerOpen(false)}
+              aria-label="Close tracking window"
+            >×</button>
+            <span className="eyebrow">SNEAKERSHUB 254</span>
+            <h2 id="tracking-picker-title">Track your order</h2>
+            {savedTrackingOrders.length > 0 ? (
+              <>
+                <p>Select an order saved on this browser.</p>
+                <div className="tracking-order-list">
+                  {savedTrackingOrders.map((order) => (
+                    <button
+                      type="button"
+                      className="tracking-order-option"
+                      key={order.order_number}
+                      onClick={() => openTrackingOrder(order.tracking_path)}
+                    >
+                      <span>
+                        <strong>{order.order_number}</strong>
+                        <small>Saved {order.saved_at ? new Date(order.saved_at).toLocaleDateString("en-KE") : "previously"}</small>
+                      </span>
+                      <span aria-hidden="true">→</span>
+                    </button>
+                  ))}
+                </div>
+                <p className="tracking-picker-note">These private links are stored only in this browser.</p>
+              </>
+            ) : (
+              <div className="tracking-empty">
+                <p>No saved tracking links on this browser yet.</p>
+                <p>
+                  If you placed your order on another device, use the original
+                  tracking link from your order confirmation. If you no longer
+                  have it, contact the store and provide your order number.
+                </p>
+              </div>
+            )}
+            <button type="button" className="tracking-picker-close" onClick={() => setTrackingPickerOpen(false)}>
+              Close
+            </button>
+          </section>
+        </div>
+      )}
+
       {cartOpen && (
         <div className="cart-drawer-overlay" onClick={() => setCartOpen(false)}>
           <aside className="cart-drawer" onClick={(event) => event.stopPropagation()}>
@@ -533,6 +1138,10 @@ function App() {
               <h2>Your shopping bag ({cart.reduce((total, item) => total + item.quantity, 0)})</h2>
               <button onClick={() => setCartOpen(false)} aria-label="Close shopping bag">×</button>
             </div>
+
+            <button type="button" className="cart-track-order-link" onClick={openTrackingPicker}>
+              Already ordered? Track your order
+            </button>
 
             {cart.length === 0 ? (
               <div className="cart-empty">
@@ -544,32 +1153,58 @@ function App() {
             ) : (
               <>
                 <div className="cart-items">
-                  {cart.map((item, index) => (
-                    <div className="cart-item" key={`${item.id}-${item.size}-${index}`}>
-                      <img src={item.image} alt={item.name} />
-                      <div className="cart-item-info">
-                        <h3>{item.name}</h3>
-                        <p>Size: {item.size}</p>
-                        <strong>{formatPrice(item.price)}</strong>
-                        <div className="cart-quantity">
-                          <button
-                            aria-label="Decrease quantity"
-                            onClick={() => setCart((items) => items.map((entry, i) =>
-                              i === index ? { ...entry, quantity: Math.max(1, entry.quantity - 1) } : entry
-                            ))}
-                          >−</button>
-                          <span>{item.quantity}</span>
-                          <button
-                            aria-label="Increase quantity"
-                            onClick={() => setCart((items) => items.map((entry, i) =>
-                              i === index ? { ...entry, quantity: entry.quantity + 1 } : entry
-                            ))}
-                          >+</button>
+                  {cart.map((item, index) => {
+                    const currentProduct = products.find(
+                      (product) => String(product.id) === String(item.id)
+                    );
+                    const currentSize = currentProduct?.sizes?.find(
+                      (sizeItem) => String(sizeItem.size) === String(item.size)
+                    );
+                    const availableStock = Math.max(
+                      0,
+                      Number(currentSize?.availableStock ?? currentSize?.stock ?? 0)
+                    );
+                    const atStockLimit = item.quantity >= availableStock;
+
+                    return (
+                      <div className="cart-item" key={`${item.id}-${item.size}-${index}`}>
+                        <img src={item.image} alt={item.name} />
+                        <div className="cart-item-info">
+                          <h3>{item.name}</h3>
+                          <p>Size: {item.size}</p>
+                          <strong>{formatPrice(item.price)}</strong>
+                          <div className="cart-quantity">
+                            <button
+                              aria-label="Decrease quantity"
+                              onClick={() => setCart((items) => items.map((entry, i) =>
+                                i === index ? { ...entry, quantity: Math.max(1, entry.quantity - 1) } : entry
+                              ))}
+                            >−</button>
+                            <span>{item.quantity}</span>
+                            <button
+                              aria-label="Increase quantity"
+                              disabled={atStockLimit}
+                              onClick={() => setCart((items) => items.map((entry, i) =>
+                                i === index
+                                  ? { ...entry, quantity: Math.min(availableStock, entry.quantity + 1) }
+                                  : entry
+                              ))}
+                            >+</button>
+                          </div>
+                          {item.quantity > availableStock ? (
+                            <small className="cart-stock-message">
+                              Only {availableStock} available for this size. Reduce the quantity or remove this item.
+                            </small>
+                          ) : atStockLimit ? (
+                            <small className="cart-stock-message">
+                              Maximum available quantity reached.
+                            </small>
+                          ) : null}
+                          <button className="cart-remove" onClick={() => setCart((items) => items.filter((_, i) => i !== index))}>Remove</button>
                         </div>
-                        <button className="cart-remove" onClick={() => setCart((items) => items.filter((_, i) => i !== index))}>Remove</button>
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
 
                 <div className="cart-footer">
@@ -602,21 +1237,31 @@ function App() {
               <div className="order-confirmation">
                 <div className="confirmation-mark">✓</div>
                 <h1>Order received!</h1>
-                <p>This is a demo confirmation. No payment has been made.</p>
+                <p>Your order number is <strong>{orderResult?.order_number}</strong>.</p>
+                <p>Your order is awaiting delivery confirmation. No payment has been made.</p>
+                {orderResult?.tracking_path && (
+                  <a className="primary-button" href={orderResult.tracking_path}>
+                    Track your order
+                  </a>
+                )}
+                {trackingStorageWarning && (
+                  <p className="tracking-storage-warning">
+                    Keep your tracking link above. This browser could not save it
+                    automatically, so use the link above to track this order later.
+                  </p>
+                )}
                 <button className="primary-button" onClick={() => {
                   setCart([]);
                   setCheckoutOpen(false);
                   setOrderPlaced(false);
+                  setOrderResult(null);
                 }}>Return to store</button>
               </div>
             ) : (
               <>
                 <h1>Checkout</h1>
                 <div className="checkout-layout">
-                  <form className="checkout-form" onSubmit={(event) => {
-                    event.preventDefault();
-                    setOrderPlaced(true);
-                  }}>
+                  <form className="checkout-form" onSubmit={handleCheckoutSubmit}>
                     <section>
                       <h2>Contact information</h2>
                       <label>Full name<input name="fullName" type="text" placeholder="Your full name" required /></label>
@@ -641,7 +1286,21 @@ function App() {
                       <p className="demo-payment-note">Demo only. No M-Pesa payment request will be sent.</p>
                     </section>
 
-                    <button className="primary-button place-order" type="submit">Place demo order</button>
+                    <section className="security-verification">
+                      <h2>Security verification</h2>
+                      <div ref={turnstileContainerRef} />
+                    </section>
+
+                    {checkoutError && (
+                      <p className="checkout-error" role="alert">{checkoutError}</p>
+                    )}
+                    <button
+                      className="primary-button place-order"
+                      type="submit"
+                      disabled={checkoutSubmitting}
+                    >
+                      {checkoutSubmitting ? "Submitting order..." : "Place order"}
+                    </button>
                   </form>
 
                   <aside className="checkout-summary">

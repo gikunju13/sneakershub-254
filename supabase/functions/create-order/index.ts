@@ -11,6 +11,72 @@ function textField(value: unknown, maxLength: number): string | null {
   return cleaned;
 }
 
+async function hashIdempotencyToken(token: string): Promise<string> {
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(token),
+  );
+
+  return Array.from(new Uint8Array(digest))
+    .map((byte) => byte.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+function publicOrderError(message: string) {
+  const stockMatch = message.match(
+    /^Insufficient available stock for (.+) size ([^.]+)\.$/
+  );
+
+  if (stockMatch) {
+    return {
+      code: "INSUFFICIENT_STOCK",
+      error: "The requested quantity is no longer available. Update your bag and try again.",
+      product: stockMatch[1],
+      size: stockMatch[2],
+    };
+  }
+
+  const knownErrors: Record<string, { code: string; error: string }> = {
+    "Please complete all required customer and delivery details.": {
+      code: "INVALID_CUSTOMER_DETAILS",
+      error: "Some required delivery details are missing. Check your details and try again.",
+    },
+    "Your cart is empty or invalid.": {
+      code: "INVALID_CART",
+      error: "Your shopping bag is empty or invalid. Review it and try again.",
+    },
+    "Your cart is empty or contains too many items.": {
+      code: "INVALID_CART",
+      error: "Your shopping bag is empty or contains too many items.",
+    },
+    "Invalid cart item.": {
+      code: "INVALID_CART",
+      error: "One of the items in your bag is invalid. Review your bag and try again.",
+    },
+    "Invalid product ID.": {
+      code: "INVALID_CART",
+      error: "One of the products in your bag is no longer valid. Review your bag.",
+    },
+    "Requested quantity is too large.": {
+      code: "INVALID_QUANTITY",
+      error: "The requested quantity is too large. Update the quantity and try again.",
+    },
+    "Duplicate product sizes are not allowed.": {
+      code: "INVALID_CART",
+      error: "Your bag contains duplicate entries for the same product and size. Review it and try again.",
+    },
+    "A product or selected size is no longer available.": {
+      code: "ITEM_UNAVAILABLE",
+      error: "A product or selected size is no longer available. Remove it or choose another size.",
+    },
+  };
+
+  return knownErrors[message] ?? {
+    code: "ORDER_REJECTED",
+    error: "We couldn't reserve the items in your bag. Review your products and sizes, then try again.",
+  };
+}
+
 export default {
   fetch: withSupabase({ auth: "publishable" }, async (req, ctx) => {
     if (req.method !== "POST") {
@@ -39,12 +105,117 @@ export default {
         );
       }
 
-      const body = JSON.parse(rawBody);
+      let body;
+
+      try {
+        body = JSON.parse(rawBody);
+      } catch {
+        return Response.json(
+          {
+            code: "INVALID_CHECKOUT_REQUEST",
+            error: "Your checkout request could not be validated. Refresh the page and try again.",
+          },
+          { status: 400 },
+        );
+      }
 
       if (!body || typeof body !== "object" || Array.isArray(body)) {
         return Response.json(
-          { error: "Invalid checkout request." },
+          { code: "INVALID_CHECKOUT_REQUEST", error: "Your checkout request could not be validated. Refresh the page and try again." },
           { status: 400 },
+        );
+      }
+
+      const idempotencyToken = body.idempotency_token;
+
+      if (
+        typeof idempotencyToken !== "string" ||
+        !/^[A-Za-z0-9_-]{43}$/.test(idempotencyToken)
+      ) {
+        return Response.json(
+          {
+            code: "INVALID_IDEMPOTENCY_KEY",
+            error: "Your checkout session could not be validated. Refresh the page and try again.",
+          },
+          { status: 400 },
+        );
+      }
+
+      const turnstileToken = textField(body.turnstile_token, 2048);
+      const turnstileSecret = Deno.env.get("TURNSTILE_SECRET_KEY");
+
+      if (!turnstileToken) {
+        return Response.json(
+          { code: "SECURITY_VERIFICATION_REQUIRED", error: "Please complete the security verification." },
+          { status: 400 },
+        );
+      }
+
+      if (!turnstileSecret) {
+        console.error("TURNSTILE_SECRET_KEY is not configured.");
+        return Response.json(
+          { error: "Security verification is temporarily unavailable." },
+          { status: 503 },
+        );
+      }
+
+      let verificationResponse: Response;
+      let verificationResult: {
+        success?: boolean;
+        hostname?: string;
+        "error-codes"?: string[];
+      } | null = null;
+
+      try {
+        verificationResponse = await fetch(
+          "https://challenges.cloudflare.com/turnstile/v0/siteverify",
+          {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/x-www-form-urlencoded",
+            },
+            body: new URLSearchParams({
+              secret: turnstileSecret,
+              response: turnstileToken,
+            }),
+          },
+        );
+
+        verificationResult = await verificationResponse.json();
+      } catch (verificationError) {
+        console.error("Turnstile verification request failed:", verificationError);
+        return Response.json(
+          { error: "Security verification is temporarily unavailable. Please try again." },
+          { status: 503 },
+        );
+      }
+
+      if (!verificationResponse.ok || !verificationResult) {
+        console.error("Turnstile Siteverify returned an invalid response.");
+        return Response.json(
+          { error: "Security verification is temporarily unavailable." },
+          { status: 503 },
+        );
+      }
+
+      const allowedHostnames = new Set([
+        "sneakershub-254.vercel.app",
+      ]);
+
+      if (
+        verificationResult.success !== true ||
+        !verificationResult.hostname ||
+        !allowedHostnames.has(verificationResult.hostname)
+      ) {
+        console.warn("Turnstile verification rejected:", {
+          success: verificationResult.success,
+          hostname: verificationResult.hostname,
+          errorCodes: verificationResult["error-codes"],
+        });
+
+        return Response.json(
+          { error: "Security verification failed. Please try again." },
+          { status: 403 },
         );
       }
 
@@ -73,14 +244,14 @@ export default {
         !deliveryAddress
       ) {
         return Response.json(
-          { error: "Please complete all required customer and delivery details." },
+          { code: "INVALID_CUSTOMER_DETAILS", error: "Please complete all required customer and delivery details." },
           { status: 400 },
         );
       }
 
       if (!/^(?:\+?254|0)?[17][0-9]{8}$/.test(customerPhone)) {
         return Response.json(
-          { error: "Please enter a valid Kenyan phone number." },
+          { code: "INVALID_PHONE", error: "Please enter a valid Kenyan phone number." },
           { status: 400 },
         );
       }
@@ -90,7 +261,7 @@ export default {
         !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customerEmail)
       ) {
         return Response.json(
-          { error: "Please enter a valid email address." },
+          { code: "INVALID_EMAIL", error: "Please enter a valid email address." },
           { status: 400 },
         );
       }
@@ -101,7 +272,7 @@ export default {
         customerEmail === null
       ) {
         return Response.json(
-          { error: "Invalid email address." },
+          { code: "INVALID_EMAIL", error: "Please enter a valid email address." },
           { status: 400 },
         );
       }
@@ -112,26 +283,30 @@ export default {
         deliveryInstructions === null
       ) {
         return Response.json(
-          { error: "Delivery instructions are too long or invalid." },
+          { code: "INVALID_DELIVERY_INSTRUCTIONS", error: "Delivery instructions are too long or invalid. Shorten them and try again." },
           { status: 400 },
         );
       }
 
       if (!Array.isArray(body.items) || body.items.length === 0 || body.items.length > 30) {
         return Response.json(
-          { error: "Your cart is empty or contains too many items." },
+          { code: "INVALID_CART", error: "Your cart is empty or contains too many items." },
           { status: 400 },
         );
       }
 
       const seenItems = new Set<string>();
 
-      const items = [];
+      const items: Array<{
+        product_id: number;
+        size: string;
+        quantity: number;
+      }> = [];
 
       for (const item of body.items) {
         if (!item || typeof item !== "object" || Array.isArray(item)) {
           return Response.json(
-            { error: "Invalid cart item." },
+            { code: "INVALID_CART_ITEM", error: "One of the items in your bag is invalid. Review your bag and try again." },
             { status: 400 },
           );
         }
@@ -141,6 +316,8 @@ export default {
         const size = textField(item.size, 20);
 
         if (
+          typeof item.product_id !== "number" ||
+          typeof item.quantity !== "number" ||
           !Number.isSafeInteger(productId) ||
           productId <= 0 ||
           !Number.isSafeInteger(quantity) ||
@@ -149,7 +326,7 @@ export default {
           !size
         ) {
           return Response.json(
-            { error: "A cart item has invalid product, size or quantity details." },
+            { code: "INVALID_CART_ITEM", error: "One of the items in your bag has invalid size or quantity details. Review your bag and try again." },
             { status: 400 },
           );
         }
@@ -158,7 +335,7 @@ export default {
 
         if (seenItems.has(itemKey)) {
           return Response.json(
-            { error: "Your cart contains duplicate product sizes." },
+            { code: "DUPLICATE_CART_ITEMS", error: "Your bag contains the same product and size more than once. Review your bag and try again." },
             { status: 400 },
           );
         }
@@ -172,8 +349,10 @@ export default {
         });
       }
 
+      const trackingTokenHash = await hashIdempotencyToken(idempotencyToken);
+
       const { data, error } = await ctx.supabaseAdmin.rpc(
-        "create_customer_order",
+        "create_customer_order_with_tracking",
         {
           p_customer_name: customerName,
           p_customer_phone: customerPhone,
@@ -183,15 +362,29 @@ export default {
           p_delivery_address: deliveryAddress,
           p_delivery_instructions: deliveryInstructions,
           p_items: items,
+          p_tracking_token_hash: trackingTokenHash,
         },
       );
 
       if (error) {
         console.error("Order creation failed:", error);
 
+        if (
+          error.message === "IDEMPOTENCY_KEY_REUSED" ||
+          error.message === "IDEMPOTENCY_KEY_REVOKED"
+        ) {
+          return Response.json(
+            {
+              code: error.message,
+              error: "This checkout session was already used with different details or is no longer valid. Please contact the store before placing another order.",
+            },
+            { status: 409 },
+          );
+        }
+
         if (error.code === "P0001") {
           return Response.json(
-            { error: error.message },
+            publicOrderError(error.message || ""),
             { status: 400 },
           );
         }
@@ -206,6 +399,7 @@ export default {
         {
           success: true,
           order: data,
+          tracking_path: `/#/track/${idempotencyToken}`,
           message: "Your order has been received and is awaiting delivery confirmation.",
         },
         { status: 201 },
@@ -214,8 +408,11 @@ export default {
       console.error("Checkout request error:", error);
 
       return Response.json(
-        { error: "Invalid checkout request. Please try again." },
-        { status: 400 },
+        {
+          code: "INTERNAL_SERVER_ERROR",
+          error: "We couldn't process your order. Please try again.",
+        },
+        { status: 500 },
       );
     }
   }),

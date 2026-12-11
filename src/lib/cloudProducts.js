@@ -24,6 +24,7 @@ function mapProduct(product, sizes, images) {
     status: product.status,
     sizes,
     stock: sizes.reduce((total, item) => total + item.stock, 0),
+    availableStock: sizes.reduce((total, item) => total + item.availableStock, 0),
     images,
     primaryImageIndex: primaryIndex,
     image: mainImage?.preview || "/sneaker-placeholder.svg",
@@ -43,7 +44,7 @@ export async function getCloudProducts() {
 
   const { data: sizeRows, error: sizeError } = await supabase
     .from("product_sizes")
-    .select("product_id, size, stock")
+    .select("product_id, size, stock, reserved_stock")
     .in("product_id", productIds);
 
   if (sizeError) throw sizeError;
@@ -52,10 +53,17 @@ export async function getCloudProducts() {
     products.map(async (product) => {
       const productSizes = (sizeRows || [])
         .filter((item) => item.product_id === product.id)
-        .map(({ size, stock }) => ({
-          size,
-          stock: Number(stock),
-        }));
+        .map(({ size, stock, reserved_stock }) => {
+          const physicalStock = Number(stock);
+          const reservedStock = Number(reserved_stock);
+
+          return {
+            size,
+            stock: physicalStock,
+            reservedStock,
+            availableStock: Math.max(0, physicalStock - reservedStock),
+          };
+        });
 
       const imagePaths = product.image_paths || [];
 
@@ -85,6 +93,21 @@ export async function getCloudProducts() {
       return mapProduct(product, productSizes, images);
     })
   );
+}
+
+export async function getCloudProductStock(productIds) {
+  const ids = [...new Set((productIds || []).filter((id) => id != null))];
+
+  if (ids.length === 0) return [];
+
+  const { data, error } = await supabase
+    .from("product_sizes")
+    .select("product_id, size, stock, reserved_stock")
+    .in("product_id", ids);
+
+  if (error) throw error;
+
+  return data || [];
 }
 
 export async function saveCloudProduct(productData, existingProduct = null) {
@@ -127,6 +150,7 @@ export async function saveCloudProduct(productData, existingProduct = null) {
 
   let productId = existingProduct?.id ?? null;
   let createdProduct = false;
+  let databaseSaveSucceeded = false;
   const uploadedPaths = [];
 
   try {
@@ -174,27 +198,6 @@ export async function saveCloudProduct(productData, existingProduct = null) {
       }
     }
 
-    const { error: deleteSizesError } = await supabase
-      .from("product_sizes")
-      .delete()
-      .eq("product_id", productId);
-
-    if (deleteSizesError) throw deleteSizesError;
-
-    if (sizes.length > 0) {
-      const sizeRows = sizes.map((item) => ({
-        product_id: productId,
-        size: String(item.size),
-        stock: Number(item.stock),
-      }));
-
-      const { error: insertSizesError } = await supabase
-        .from("product_sizes")
-        .insert(sizeRows);
-
-      if (insertSizesError) throw insertSizesError;
-    }
-
     const primaryIndex = imagePaths.length > 0
       ? Math.min(
           Number(productData.primaryImageIndex) || 0,
@@ -202,22 +205,45 @@ export async function saveCloudProduct(productData, existingProduct = null) {
         )
       : 0;
 
-    const updates = {
-      name: productData.name.trim(),
-      description: productData.description?.trim() || "",
-      category: productData.category,
-      price: Number(productData.price),
-      image_paths: imagePaths,
-      primary_image_index: primaryIndex,
-      updated_at: new Date().toISOString(),
-    };
+    const { error: saveError } = await supabase.rpc(
+      "save_store_product",
+      {
+        p_product_id: productId,
+        p_name: productData.name.trim(),
+        p_description: productData.description?.trim() || "",
+        p_category: productData.category,
+        p_price: Number(productData.price),
+        p_image_paths: imagePaths,
+        p_primary_image_index: primaryIndex,
+        p_sizes: sizes.map((item) => ({
+          size: String(item.size),
+          stock: Number(item.stock),
+        })),
+      }
+    );
 
-    const { error: updateError } = await supabase
-      .from("products")
-      .update(updates)
-      .eq("id", productId);
+    if (saveError) throw saveError;
 
-    if (updateError) throw updateError;
+    databaseSaveSucceeded = true;
+
+    const { data: savedSizeRows, error: savedSizesError } = await supabase
+      .from("product_sizes")
+      .select("size, stock, reserved_stock")
+      .eq("product_id", productId);
+
+    if (savedSizesError) throw savedSizesError;
+
+    const savedSizes = (savedSizeRows || []).map((item) => {
+      const physicalStock = Number(item.stock);
+      const reservedStock = Number(item.reserved_stock);
+
+      return {
+        size: item.size,
+        stock: physicalStock,
+        reservedStock,
+        availableStock: Math.max(0, physicalStock - reservedStock),
+      };
+    });
 
     const previousPaths = existingProduct?.images
       ?.map((image) => image.path)
@@ -270,21 +296,33 @@ export async function saveCloudProduct(productData, existingProduct = null) {
         status: existingProduct?.status || "Draft",
         primary_image_index: primaryIndex,
       },
-      sizes.map((item) => ({
-        size: String(item.size),
-        stock: Number(item.stock),
-      })),
+      savedSizes,
       savedImages
     );
 
     return savedProduct;
   } catch (error) {
-    if (uploadedPaths.length > 0) {
-      await supabase.storage.from(BUCKET).remove(uploadedPaths);
-    }
+    if (!databaseSaveSucceeded) {
+      if (uploadedPaths.length > 0) {
+        const { error: cleanupError } = await supabase.storage
+          .from(BUCKET)
+          .remove(uploadedPaths);
 
-    if (createdProduct && productId) {
-      await supabase.from("products").delete().eq("id", productId);
+        if (cleanupError) {
+          console.error("Could not clean up uploaded product photos:", cleanupError);
+        }
+      }
+
+      if (createdProduct && productId) {
+        const { error: deleteError } = await supabase
+          .from("products")
+          .delete()
+          .eq("id", productId);
+
+        if (deleteError) {
+          console.error("Could not clean up the new product:", deleteError);
+        }
+      }
     }
 
     throw error;

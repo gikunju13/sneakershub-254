@@ -1,5 +1,13 @@
 import { useState, useEffect } from "react";
+import { useNotifications } from "./components/NotificationContext";
 import { getCloudProducts, saveCloudProduct, updateCloudProductStatus, deleteCloudProduct } from "./lib/cloudProducts";
+import {
+  getCloudOrders,
+  setCloudOrderDeliveryFee,
+  verifyCloudManualMpesaPayment,
+  rejectCloudManualMpesaPayment,
+  dispatchCloudOrder,
+} from "./lib/cloudOrders";
 import { supabase } from "./lib/supabase";
 import {
   LayoutDashboard,
@@ -8,6 +16,7 @@ import {
   Users,
   Settings,
   Search,
+  RefreshCw,
   Plus,
   Bell,
   Menu,
@@ -25,8 +34,20 @@ import "./Admin.css";
 const money = (amount) => `KSh ${amount.toLocaleString("en-KE")}`;
 
 function AdminDashboard({ onSignOut }) {
+  const { notify, confirmAction } = useNotifications();
   const [products, setProducts] = useState([]);
-  const [productsLoading, setProductsLoading] = useState(true);
+  const [orders, setOrders] = useState([]);
+  const [ordersLoading, setOrdersLoading] = useState(false);
+  const [ordersRefreshing, setOrdersRefreshing] = useState(false);
+  const [ordersError, setOrdersError] = useState("");
+  const [ordersSearch, setOrdersSearch] = useState("");
+  const [selectedOrder, setSelectedOrder] = useState(null);
+  const [orderOpenedAt, setOrderOpenedAt] = useState(0);
+  const [deliveryFeeInput, setDeliveryFeeInput] = useState("");
+  const [deliveryFeeSaving, setDeliveryFeeSaving] = useState(false);
+  const [deliveryFeeError, setDeliveryFeeError] = useState("");
+  const [paymentActionId, setPaymentActionId] = useState(null);
+  const [dispatchingOrderId, setDispatchingOrderId] = useState(null);
   const [productSaving, setProductSaving] = useState(false);
   const [activePage, setActivePage] = useState("Overview");
   const [showForm, setShowForm] = useState(false);
@@ -35,6 +56,10 @@ function AdminDashboard({ onSignOut }) {
   const [primaryImageIndex, setPrimaryImageIndex] = useState(0);
   const [mobileMenu, setMobileMenu] = useState(false);
   const [search, setSearch] = useState("");
+  const [productQuickFilter, setProductQuickFilter] = useState("all");
+  const [orderQuickFilter, setOrderQuickFilter] = useState("all");
+  const [customerSearch, setCustomerSearch] = useState("");
+  const [selectedCustomerKey, setSelectedCustomerKey] = useState(null);
   const [newProduct, setNewProduct] = useState({
     name: "",
     description: "",
@@ -65,11 +90,12 @@ function AdminDashboard({ onSignOut }) {
         console.error("Could not load cloud products:", error);
 
         if (active) {
-          alert("Could not load products from the cloud. Please refresh and try again.");
-        }
-      } finally {
-        if (active) {
-          setProductsLoading(false);
+          notify({
+            type: "error",
+            title: "Catalogue could not be loaded",
+            message: "The catalogue could not be retrieved. Check your connection and reload the page. Your saved products have not been changed.",
+            duration: 0,
+          });
         }
       }
     }
@@ -79,7 +105,286 @@ function AdminDashboard({ onSignOut }) {
     return () => {
       active = false;
     };
-  }, []);
+  }, [notify]);
+
+  useEffect(() => {
+    if (!["Overview", "Orders", "Customers"].includes(activePage)) return;
+
+    let active = true;
+
+    async function loadOrders() {
+      setOrdersLoading(true);
+      setOrdersError("");
+
+      try {
+        const cloudOrders = await getCloudOrders();
+
+        if (active) {
+          setOrders(cloudOrders);
+        }
+      } catch (error) {
+        console.error("Could not load customer orders:", error);
+
+        if (active) {
+          setOrdersError(
+            "Customer orders could not be retrieved. Check your connection and try again. No orders have been changed."
+          );
+        }
+      } finally {
+        if (active) {
+          setOrdersLoading(false);
+        }
+      }
+    }
+
+    loadOrders();
+
+    return () => {
+      active = false;
+    };
+  }, [activePage]);
+
+  function openOrder(order) {
+    setSelectedOrder(order);
+    setDeliveryFeeInput(
+      order.delivery_fee === null ? "" : String(order.delivery_fee)
+    );
+    setDeliveryFeeError("");
+  }
+
+  async function refreshOrders() {
+    if (ordersLoading || ordersRefreshing) return;
+
+    setOrdersRefreshing(true);
+
+    try {
+      const latestOrders = await getCloudOrders();
+      setOrders(latestOrders);
+      notify({
+        type: "success",
+        title: "Orders refreshed",
+        message: `${latestOrders.length} order${latestOrders.length === 1 ? "" : "s"} retrieved. No orders were changed.`,
+      });
+    } catch (error) {
+      console.error("Could not refresh customer orders:", error);
+      notify({
+        type: "error",
+        title: "Orders could not be refreshed",
+        message: "The latest orders could not be retrieved. Your current order list has been kept unchanged.",
+      });
+    } finally {
+      setOrdersRefreshing(false);
+    }
+  }
+
+  async function saveDeliveryFee(event) {
+    event.preventDefault();
+
+    if (!selectedOrder || deliveryFeeSaving) return;
+
+    const rawFee = deliveryFeeInput.trim();
+
+    if (!/^\d+(\.\d{1,2})?$/.test(rawFee)) {
+      setDeliveryFeeError("Enter a valid amount, using no more than 2 decimal places.");
+      return;
+    }
+
+    const fee = Number(rawFee);
+
+    if (!Number.isFinite(fee) || fee < 0 || fee > 1000000) {
+      setDeliveryFeeError("Delivery fee must be between KSh 0 and KSh 1,000,000.");
+      return;
+    }
+
+    setDeliveryFeeSaving(true);
+    setDeliveryFeeError("");
+
+    try {
+      await setCloudOrderDeliveryFee(selectedOrder.id, fee);
+
+      notify({
+        type: "success",
+        title: "Delivery fee saved",
+        message: `${money(fee)} has been saved for order ${selectedOrder.order_number}. The order total has been recalculated.`,
+      });
+
+      try {
+        const latestOrders = await getCloudOrders();
+        setOrders(latestOrders);
+
+        const updatedOrder = latestOrders.find(
+          (order) => order.id === selectedOrder.id
+        );
+
+        if (updatedOrder) setSelectedOrder(updatedOrder);
+      } catch (refreshError) {
+        console.error("Delivery fee saved, but order refresh failed:", refreshError);
+        notify({
+          type: "warning",
+          title: "Order details need refreshing",
+          message: "The delivery fee was saved successfully, but the latest audit details could not be retrieved. Close and reopen this order to refresh them.",
+        });
+      }
+
+      setDeliveryFeeInput("");
+    } catch (error) {
+      console.error("Could not save order delivery fee:", error);
+      setDeliveryFeeError(
+        error?.message === "Invalid delivery fee."
+          ? "Enter a valid delivery fee."
+          : error?.message === "The order does not have an active stock reservation."
+            ? "This order's stock reservation has expired or is no longer active. The delivery fee cannot be changed."
+            : "The delivery fee could not be saved. Check the order status and try again. No payment or stock status was changed."
+      );
+    } finally {
+      setDeliveryFeeSaving(false);
+    }
+  }
+
+  async function reviewManualMpesaPayment(payment, decision) {
+    if (!selectedOrder || paymentActionId) return;
+    if (payment.status !== "pending") return;
+
+    const isVerify = decision === "verify";
+    const confirmed = await confirmAction({
+      title: isVerify ? "Verify M-Pesa payment?" : "Reject payment claim?",
+      message: isVerify
+        ? `Confirm that you checked the actual M-Pesa transaction and verified reference ${payment.provider_reference} for exactly ${money(payment.amount)}. This marks the order as paid but does not authorize dispatch.`
+        : `Reject the submitted M-Pesa claim with reference ${payment.provider_reference}? The order will remain unpaid and the customer can submit a corrected claim.`,
+      confirmLabel: isVerify ? "Confirm payment" : "Reject claim",
+      cancelLabel: "Go back",
+      danger: !isVerify,
+    });
+
+    if (!confirmed) return;
+
+    setPaymentActionId(payment.id);
+
+    try {
+      if (isVerify) {
+        await verifyCloudManualMpesaPayment(payment.id);
+      } else {
+        await rejectCloudManualMpesaPayment(payment.id);
+      }
+
+      const latestOrders = await getCloudOrders();
+      setOrders(latestOrders);
+
+      const updatedOrder = latestOrders.find(
+        (order) => order.id === selectedOrder.id
+      );
+
+      if (updatedOrder) setSelectedOrder(updatedOrder);
+
+      notify({
+        type: "success",
+        title: isVerify ? "Payment verified" : "Payment claim rejected",
+        message: isVerify
+          ? `Payment for order ${selectedOrder.order_number} is recorded as paid. Dispatch is still a separate step.`
+          : `The claim for order ${selectedOrder.order_number} was rejected. The order remains unpaid.`,
+      });
+    } catch (error) {
+      console.error("Could not review manual M-Pesa payment:", error);
+      notify({
+        type: "error",
+        title: isVerify ? "Payment could not be verified" : "Claim could not be rejected",
+        message: error?.message || "The payment review failed. Refresh the order and check its current status before trying again.",
+        duration: 0,
+      });
+    } finally {
+      setPaymentActionId(null);
+    }
+  }
+
+  async function dispatchOrder() {
+    if (
+      !selectedOrder ||
+      dispatchingOrderId !== null ||
+      selectedOrder.payment_status !== "paid" ||
+      selectedOrder.reservation_status !== "reserved" ||
+      !["paid", "processing"].includes(selectedOrder.status)
+    ) return;
+
+    const confirmed = await confirmAction({
+      title: "Confirm order dispatch?",
+      message: `Dispatch order ${selectedOrder.order_number}? This permanently deducts the ordered quantities from physical stock, consumes the reservation and marks the order as shipped. Only continue after the shoes have been checked and handed to the delivery carrier.`,
+      confirmLabel: "Confirm dispatch",
+      cancelLabel: "Go back",
+      danger: false,
+    });
+
+    if (!confirmed) return;
+
+    const orderId = selectedOrder.id;
+    const orderNumber = selectedOrder.order_number;
+    setDispatchingOrderId(orderId);
+
+    try {
+      const result = await dispatchCloudOrder(orderId);
+
+      try {
+        const latestOrders = await getCloudOrders();
+        setOrders(latestOrders);
+
+        const updatedOrder = latestOrders.find(
+          (order) => order.id === orderId
+        );
+
+        if (updatedOrder) {
+          setSelectedOrder(updatedOrder);
+        } else {
+          setSelectedOrder((current) =>
+            current?.id === orderId
+              ? {
+                  ...current,
+                  status: result?.order_status || "shipped",
+                  reservation_status: result?.reservation_status || "consumed",
+                  dispatched_at: result?.dispatched_at || current.dispatched_at,
+                }
+              : current
+          );
+        }
+
+        notify({
+          type: "success",
+          title: result?.already_dispatched ? "Order already dispatched" : "Order dispatched",
+          message: result?.already_dispatched
+            ? `Order ${orderNumber} was already dispatched. No additional stock was deducted.`
+            : `Order ${orderNumber} is now marked as shipped. Physical stock has been deducted and its reservation consumed.`,
+        });
+      } catch (refreshError) {
+        console.error("Dispatch succeeded, but order refresh failed:", refreshError);
+
+        setSelectedOrder((current) =>
+          current?.id === orderId
+            ? {
+                ...current,
+                status: result?.order_status || "shipped",
+                reservation_status: result?.reservation_status || "consumed",
+                dispatched_at: result?.dispatched_at || current.dispatched_at,
+              }
+            : current
+        );
+
+        notify({
+          type: "warning",
+          title: "Order dispatched, refresh needed",
+          message: `Order ${orderNumber} was successfully dispatched. The order list could not refresh. Reload the admin page to retrieve the latest data.`,
+          duration: 0,
+        });
+      }
+    } catch (error) {
+      console.error("Could not dispatch order:", error);
+      notify({
+        type: "error",
+        title: "Order could not be dispatched",
+        message: error?.message || "Dispatch failed. Refresh the order and check its current status before trying again.",
+        duration: 0,
+      });
+    } finally {
+      setDispatchingOrderId(null);
+    }
+  }
 
   function handleImageUpload(event) {
     const files = Array.from(event.target.files || []);
@@ -87,22 +392,35 @@ function AdminDashboard({ onSignOut }) {
     const remainingSlots = 5 - productImages.length;
 
     if (remainingSlots <= 0) {
-      alert("You can upload a maximum of 5 photos.");
+      notify({
+        type: "warning",
+        title: "Photo limit reached",
+        message: "A product can have up to 5 photos. Remove an existing photo before adding another.",
+      });
       event.target.value = "";
       return;
     }
 
     const acceptedFiles = files.slice(0, remainingSlots);
     const validImages = [];
+    const rejectedFiles = [];
+
+    if (files.length > remainingSlots) {
+      notify({
+        type: "warning",
+        title: "Photo limit exceeded",
+        message: `Only ${remainingSlots} more photo${remainingSlots === 1 ? " can" : "s can"} be added. A product can have no more than 5 photos.`,
+      });
+    }
 
     acceptedFiles.forEach((file) => {
       if (!allowedTypes.includes(file.type)) {
-        alert(`${file.name} is not a supported image. Use JPG, PNG or WebP.`);
+        rejectedFiles.push(`${file.name}: use JPG, PNG or WebP.`);
         return;
       }
 
       if (file.size > 5 * 1024 * 1024) {
-        alert(`${file.name} exceeds the 5 MB limit.`);
+        rejectedFiles.push(`${file.name}: file is larger than 5 MB.`);
         return;
       }
 
@@ -114,6 +432,22 @@ function AdminDashboard({ onSignOut }) {
     });
 
     setProductImages((current) => [...current, ...validImages]);
+
+    if (rejectedFiles.length > 0) {
+      notify({
+        type: "error",
+        title: "Some photos could not be added",
+        message: rejectedFiles.join(" "),
+        duration: 0,
+      });
+    } else if (validImages.length > 0) {
+      notify({
+        type: "success",
+        title: "Photos added",
+        message: `${validImages.length} photo${validImages.length === 1 ? " was" : "s were"} added to this product.`,
+      });
+    }
+
     event.target.value = "";
   }
 
@@ -153,33 +487,74 @@ function AdminDashboard({ onSignOut }) {
     });
   }
 
-  const filteredProducts = products.filter((product) =>
-    product.name.toLowerCase().includes(search.toLowerCase())
-  );
+  function openDashboardFilter(page, filter) {
+    if (page === "Products") {
+      setProductQuickFilter(filter);
+      setSearch("");
+    } else {
+      setOrderQuickFilter(filter);
+      setOrdersSearch("");
+    }
+    setActivePage(page);
+    setMobileMenu(false);
+  }
+
+  const filteredProducts = products.filter((product) => {
+    const matchesSearch = product.name.toLowerCase().includes(search.toLowerCase());
+    const matchesFilter =
+      productQuickFilter === "all" ||
+      (productQuickFilter === "published" && product.status === "Published") ||
+      (productQuickFilter === "draft" && product.status === "Draft") ||
+      (productQuickFilter === "out-of-stock" && Number(product.stock) === 0);
+
+    return matchesSearch && matchesFilter;
+  });
 
   async function addProduct(event) {
     event.preventDefault();
     if (productSaving) return;
 
-    const availableSizes = Object.entries(newProduct.sizeStock)
-      .filter(([, quantity]) => quantity !== "" && Number(quantity) > 0)
-      .map(([size, quantity]) => ({
-        size,
-        stock: Number(quantity),
-      }));
-
-    if (!newProduct.name.trim() || !newProduct.price || availableSizes.length === 0) {
-      return;
-    }
-
-    const totalStock = availableSizes.reduce(
-      (sum, item) => sum + item.stock,
-      0
-    );
-
     const existingProduct = products.find(
       (product) => product.id === editingProductId
     );
+
+    const availableSizes = Object.entries(newProduct.sizeStock)
+      .filter(([size, quantity]) => {
+        const reservedStock = Number(
+          existingProduct?.sizes?.find(
+            (item) => String(item.size) === size
+          )?.reservedStock ?? 0
+        );
+
+        return quantity !== "" && Number(quantity) > 0 || reservedStock > 0;
+      })
+      .map(([size, quantity]) => ({
+        size,
+        stock: Number(quantity || 0),
+      }));
+
+    if (!newProduct.name.trim() || !newProduct.price || availableSizes.length === 0) {
+      notify({
+        type: "warning",
+        title: "Product details are incomplete",
+        message: "Enter a product name, set a price, and add stock for at least one shoe size before saving.",
+      });
+      return;
+    }
+
+    const invalidStockEntry = Object.entries(newProduct.sizeStock).find(
+      ([, quantity]) => quantity !== "" && (!Number.isInteger(Number(quantity)) || Number(quantity) < 0)
+    );
+
+    if (invalidStockEntry) {
+      notify({
+        type: "error",
+        title: "Invalid size stock",
+        message: `Stock for size ${invalidStockEntry[0]} must be a whole number of 0 or more. No changes were saved.`,
+        duration: 0,
+      });
+      return;
+    }
 
     const productData = {
       name: newProduct.name.trim(),
@@ -213,9 +588,37 @@ function AdminDashboard({ onSignOut }) {
       } else {
         setProducts((current) => [...current, savedProduct]);
       }
+
+      notify({
+        type: "success",
+        title: editingProductId !== null ? "Product changes saved" : "Draft product created",
+        message: editingProductId !== null
+          ? `${savedProduct.name} was updated successfully. Product details, photos and size stock are saved.`
+          : `${savedProduct.name} was added as a draft. Publish it when it is ready for customers.`,
+      });
     } catch (error) {
       console.error("Could not save cloud product:", error);
-      alert(error.message || "The product could not be saved. Please try again.");
+      const stockMatch = error.message?.match(/stock cannot be lower than reserved stock for size\s+(.+)/i);
+
+      if (stockMatch) {
+        const size = stockMatch[1].trim();
+        const reserved = Number(
+          existingProduct?.sizes?.find((item) => String(item.size) === size)?.reservedStock ?? 1
+        );
+        notify({
+          type: "error",
+          title: `Stock update blocked for size ${size}`,
+          message: `Size ${size} has ${reserved} pair${reserved === 1 ? "" : "s"} reserved for customer orders. Physical stock must stay at ${reserved} or higher. Your changes were not saved.`,
+          duration: 0,
+        });
+      } else {
+        notify({
+          type: "error",
+          title: "Product could not be saved",
+          message: error.message || "The product could not be saved. Check the details and try again. No changes were saved.",
+          duration: 0,
+        });
+      }
       return;
     } finally {
       setProductSaving(false);
@@ -296,27 +699,59 @@ function AdminDashboard({ onSignOut }) {
             : item
         )
       );
+      notify({
+        type: "success",
+        title: nextStatus === "Published" ? "Product published" : "Product unpublished",
+        message: nextStatus === "Published"
+          ? `${product.name} is now visible in the customer storefront.`
+          : `${product.name} is now hidden from the customer storefront. Its product record and stock remain saved.`,
+      });
     } catch (error) {
       console.error("Could not update product status:", error);
-      alert("Could not update the product status.");
+      notify({
+        type: "error",
+        title: "Publication status not changed",
+        message: `The status for ${product.name} could not be updated. Check your connection and try again.`,
+        duration: 0,
+      });
     }
   }
 
   async function deleteProduct(productId) {
-    const confirmed = window.confirm(
-      "Are you sure you want to delete this product?"
-    );
+    const product = products.find((item) => item.id === productId);
+    if (!product) return;
+
+    const confirmed = await confirmAction({
+      title: `Delete ${product.name}?`,
+      message: "This permanently removes the product from the catalogue. This action cannot be undone. Products with active customer stock reservations cannot be deleted.",
+      confirmLabel: "Delete product",
+      cancelLabel: "Keep product",
+      danger: true,
+    });
 
     if (!confirmed) return;
 
     try {
       await deleteCloudProduct(productId);
       setProducts((current) =>
-        current.filter((product) => product.id !== productId)
+        current.filter((item) => item.id !== productId)
       );
+      notify({
+        type: "success",
+        title: "Product deleted",
+        message: `${product.name} was removed from the catalogue.`,
+      });
     } catch (error) {
       console.error("Could not delete product:", error);
-      alert("Could not delete the product.");
+      const hasReservation = /reserved|reservation/i.test(error.message || "");
+      notify({
+        type: "error",
+        title: hasReservation ? "Product has reserved stock" : "Product could not be deleted",
+        message: hasReservation
+          ? `${product.name} has stock reserved for a customer order. Resolve or release the reservation before deleting this product. The product is still in your catalogue.`
+          : `The catalogue could not delete ${product.name}. Check your connection and try again. The product is still in your catalogue.`,
+        duration: 0,
+      });
     }
   }
 
@@ -335,6 +770,74 @@ function AdminDashboard({ onSignOut }) {
   const outOfStockCount = products.filter(
     (product) => Number(product.stock) === 0
   ).length;
+
+  const activeOrders = orders.filter(
+    (order) => !["cancelled", "completed"].includes(order.status)
+  );
+
+  const awaitingDeliveryFee = activeOrders.filter(
+    (order) => order.delivery_fee === null
+  ).length;
+
+  const awaitingPayment = activeOrders.filter(
+    (order) =>
+      order.payment_status === "unpaid" &&
+      order.delivery_fee !== null
+  ).length;
+
+  // Group customers by phone first, then email. Never merge on name alone.
+  const customerGroups = new Map();
+
+  orders.forEach((order) => {
+    const phoneKey = String(order.customer_phone || "").replace(/\D/g, "");
+    const emailKey = String(order.customer_email || "").trim().toLowerCase();
+    const key = phoneKey
+      ? `phone:${phoneKey}`
+      : emailKey
+        ? `email:${emailKey}`
+        : `order:${order.id}`;
+
+    if (!customerGroups.has(key)) {
+      customerGroups.set(key, {
+        key,
+        name: order.customer_name || "Customer",
+        phone: order.customer_phone || "",
+        email: order.customer_email || "",
+        orders: [],
+        productValue: 0,
+      });
+    }
+
+    const customer = customerGroups.get(key);
+    customer.orders.push(order);
+    customer.productValue += Number(order.subtotal || 0);
+
+    if (!customer.phone && order.customer_phone) {
+      customer.phone = order.customer_phone;
+    }
+    if (!customer.email && order.customer_email) {
+      customer.email = order.customer_email;
+    }
+  });
+
+  const customers = [...customerGroups.values()].sort(
+    (a, b) =>
+      new Date(b.orders[0]?.created_at || 0) -
+      new Date(a.orders[0]?.created_at || 0)
+  );
+
+  const filteredCustomers = customers.filter((customer) => {
+    const query = customerSearch.trim().toLowerCase();
+    return !query || [
+      customer.name,
+      customer.phone,
+      customer.email,
+    ].some((value) => String(value || "").toLowerCase().includes(query));
+  });
+
+  const selectedCustomer = customers.find(
+    (customer) => customer.key === selectedCustomerKey
+  );
 
   const navigation = [
     { label: "Overview", icon: LayoutDashboard },
@@ -370,6 +873,8 @@ function AdminDashboard({ onSignOut }) {
               key={label}
               className={activePage === label ? "active" : ""}
               onClick={() => {
+                setProductQuickFilter("all");
+                setOrderQuickFilter("all");
                 setActivePage(label);
                 setMobileMenu(false);
               }}
@@ -406,7 +911,7 @@ function AdminDashboard({ onSignOut }) {
           </button>
           <div className="admin-breadcrumb">Store / <strong>{activePage}</strong></div>
           <div className="admin-top-actions">
-            <span className="admin-demo-label">DEMO MODE</span>
+            <span className="admin-demo-label">STORE ADMIN</span>
             <button aria-label="Notifications"><Bell size={19} /></button>
           </div>
         </header>
@@ -437,30 +942,54 @@ function AdminDashboard({ onSignOut }) {
               </div>
 
               <div className="admin-stat-grid">
-                <div className="admin-stat-card">
+                <button type="button" className="admin-stat-card" onClick={() => openDashboardFilter("Products", "published")}>
                   <span>Published products</span>
                   <Package size={20} />
                   <strong>{publishedCount}</strong>
                   <small>Visible in your storefront</small>
-                </div>
-                <div className="admin-stat-card">
+                </button>
+                <button type="button" className="admin-stat-card" onClick={() => openDashboardFilter("Products", "all")}>
                   <span>Total stock</span>
                   <TrendingUp size={20} />
                   <strong>{totalStock}</strong>
                   <small>Pairs across your catalogue</small>
-                </div>
-                <div className="admin-stat-card">
-                  <span>Draft products</span>
+                </button>
+                <button type="button" className="admin-stat-card" onClick={() => openDashboardFilter("Orders", "all")}>
+                  <span>Total orders</span>
                   <ShoppingCart size={20} />
+                  <strong>{orders.length}</strong>
+                  <small>Orders recorded by the store</small>
+                </button>
+                <button type="button" className="admin-stat-card" onClick={() => openDashboardFilter("Orders", "active")}>
+                  <span>Active orders</span>
+                  <Wallet size={20} />
+                  <strong>{activeOrders.length}</strong>
+                  <small>Not cancelled or completed</small>
+                </button>
+                <button type="button" className="admin-stat-card" onClick={() => openDashboardFilter("Orders", "delivery-fee")}>
+                  <span>Delivery fee pending</span>
+                  <Wallet size={20} />
+                  <strong>{awaitingDeliveryFee}</strong>
+                  <small>Active orders needing a fee</small>
+                </button>
+                <button type="button" className="admin-stat-card" onClick={() => openDashboardFilter("Orders", "payment")}>
+                  <span>Payment pending</span>
+                  <ShoppingCart size={20} />
+                  <strong>{awaitingPayment}</strong>
+                  <small>Fee confirmed, still unpaid</small>
+                </button>
+                <button type="button" className="admin-stat-card" onClick={() => openDashboardFilter("Products", "draft")}>
+                  <span>Draft products</span>
+                  <Package size={20} />
                   <strong>{draftCount}</strong>
                   <small>Not visible to customers</small>
-                </div>
-                <div className="admin-stat-card">
+                </button>
+                <button type="button" className="admin-stat-card" onClick={() => openDashboardFilter("Products", "out-of-stock")}>
                   <span>Out of stock</span>
-                  <Wallet size={20} />
+                  <TrendingUp size={20} />
                   <strong>{outOfStockCount}</strong>
                   <small>Products needing restock</small>
-                </div>
+                </button>
               </div>
 
               <section className="admin-panel">
@@ -477,6 +1006,91 @@ function AdminDashboard({ onSignOut }) {
                   onToggleStatus={toggleProductStatus}
                   onDelete={deleteProduct}
                 />
+              </section>
+
+              <section className="admin-panel admin-recent-orders">
+                <div className="admin-panel-heading">
+                  <div>
+                    <h2>Recent orders</h2>
+                    <p>Latest customer activity from your store</p>
+                  </div>
+                  <button onClick={() => setActivePage("Orders")}>
+                    View all <ArrowUpRight size={15} />
+                  </button>
+                </div>
+
+                {ordersLoading && (
+                  <div className="admin-orders-message">Loading recent orders...</div>
+                )}
+
+                {!ordersLoading && ordersError && (
+                  <div className="admin-orders-error">{ordersError}</div>
+                )}
+
+                {!ordersLoading && !ordersError && orders.length === 0 && (
+                  <div className="admin-orders-message">
+                    <strong>No customer orders yet</strong>
+                    <span>New storefront orders will appear here.</span>
+                  </div>
+                )}
+
+                {!ordersLoading && !ordersError && orders.length > 0 && (
+                  <div className="admin-table-wrap">
+                    <table className="admin-product-table">
+                      <thead>
+                        <tr>
+                          <th>Order</th>
+                          <th>Customer</th>
+                          <th>Order total</th>
+                          <th>Payment</th>
+                          <th>Status</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {orders.slice(0, 5).map((order) => (
+                          <tr
+                            key={order.id}
+                            className="admin-order-row"
+                            onClick={() => {
+                              setOrderOpenedAt(Date.now());
+                              openOrder(order);
+                            }}
+                            onKeyDown={(event) => {
+                              if (event.key === "Enter" || event.key === " ") {
+                                event.preventDefault();
+                                setOrderOpenedAt(Date.now());
+                                openOrder(order);
+                              }
+                            }}
+                            tabIndex={0}
+                            aria-label={`View order ${order.order_number}`}
+                          >
+                            <td><strong>{order.order_number}</strong></td>
+                            <td>
+                              <strong>{order.customer_name}</strong>
+                              <small className="admin-order-date">{order.customer_phone}</small>
+                            </td>
+                            <td>
+                              <strong>
+                                {order.total === null ? "Awaiting fee" : money(order.total)}
+                              </strong>
+                            </td>
+                            <td>
+                              <span className={`admin-order-status ${String(order.payment_status).toLowerCase()}`}>
+                                {String(order.payment_status).replaceAll("_", " ")}
+                              </span>
+                            </td>
+                            <td>
+                              <span className={`admin-order-status ${String(order.status).toLowerCase()}`}>
+                                {String(order.status).replaceAll("_", " ")}
+                              </span>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
               </section>
             </>
           )}
@@ -506,7 +1120,338 @@ function AdminDashboard({ onSignOut }) {
             </section>
           )}
 
-          {activePage !== "Overview" && activePage !== "Products" && (
+          {activePage === "Orders" && (
+            <section className="admin-panel">
+              <div className="admin-panel-heading">
+                <div>
+                  <h2>Customer orders</h2>
+                  <p>{orders.length} order{orders.length === 1 ? "" : "s"} retrieved from your store</p>
+                </div>
+                <div className="admin-search">
+                  <Search size={17} />
+                  <input
+                    placeholder="Search order or customer..."
+                    value={ordersSearch}
+                    onChange={(event) => setOrdersSearch(event.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="admin-orders-refresh"
+                    onClick={refreshOrders}
+                    disabled={ordersLoading || ordersRefreshing}
+                  >
+                    <RefreshCw size={14} className={ordersRefreshing ? "admin-refresh-spinning" : ""} />
+                    {ordersRefreshing ? "Refreshing..." : "Refresh"}
+                  </button>
+                </div>
+              </div>
+
+              {ordersLoading && (
+                <div className="admin-orders-message">
+                  Loading customer orders...
+                </div>
+              )}
+
+              {!ordersLoading && ordersError && (
+                <div className="admin-orders-error">
+                  {ordersError}
+                </div>
+              )}
+
+              {!ordersLoading && !ordersError && orders.length === 0 && (
+                <div className="admin-orders-message">
+                  <strong>No customer orders yet</strong>
+                  <span>New orders placed through your storefront will appear here.</span>
+                </div>
+              )}
+
+              {!ordersLoading && !ordersError && orders.length > 0 && (() => {
+                const query = ordersSearch.trim().toLowerCase();
+                const filteredOrders = orders.filter((order) => {
+                  const searchable = [
+                    order.order_number,
+                    order.customer_name,
+                    order.customer_phone,
+                    order.customer_email,
+                    order.town,
+                    order.county,
+                    ...(order.items || []).map((item) =>
+                      `${item.product_name} ${item.product_size}`
+                    ),
+                  ].join(" ").toLowerCase();
+
+                  const isActive = !["cancelled", "completed"].includes(order.status);
+                  const matchesFilter =
+                    orderQuickFilter === "all" ||
+                    (orderQuickFilter === "active" && isActive) ||
+                    (orderQuickFilter === "delivery-fee" && isActive && order.delivery_fee === null) ||
+                    (orderQuickFilter === "payment" &&
+                      isActive &&
+                      order.payment_status === "unpaid" &&
+                      order.delivery_fee !== null);
+
+                  return searchable.includes(query) && matchesFilter;
+                });
+
+                return filteredOrders.length === 0 ? (
+                  <div className="admin-orders-message">
+                    No orders match "{ordersSearch}".
+                  </div>
+                ) : (
+                  <div className="admin-table-wrap">
+                    <table className="admin-product-table admin-orders-table">
+                      <thead>
+                        <tr>
+                          <th>Order</th>
+                          <th>Customer</th>
+                          <th>Items</th>
+                          <th>Order value</th>
+                          <th>Payment</th>
+                          <th>Order status</th>
+                          <th>Reservation</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {filteredOrders.map((order) => (
+                          <tr
+                            key={order.id}
+                            className="admin-order-row"
+                            onClick={() => {
+                              setOrderOpenedAt(Date.now());
+                              openOrder(order);
+                            }}
+                            onKeyDown={(event) => {
+                              if (event.key === "Enter" || event.key === " ") {
+                                event.preventDefault();
+                                setOrderOpenedAt(Date.now());
+                                openOrder(order);
+                              }
+                            }}
+                            tabIndex={0}
+                            aria-label={`View order ${order.order_number}`}
+                          >
+                            <td>
+                              <strong>{order.order_number}</strong>
+                              <small className="admin-order-date">
+                                {new Date(order.created_at).toLocaleString("en-KE", {
+                                  dateStyle: "medium",
+                                  timeStyle: "short",
+                                })}
+                              </small>
+                            </td>
+                            <td>
+                              <strong>{order.customer_name}</strong>
+                              <small className="admin-order-date">{order.customer_phone}</small>
+                              <small className="admin-order-date">
+                                {[order.town, order.county].filter(Boolean).join(", ")}
+                              </small>
+                            </td>
+                            <td>
+                              <div className="admin-order-items">
+                                {order.items.map((item, index) => (
+                                  <span key={`${order.id}-${index}`}>
+                                    {item.product_name} · Size {item.product_size} × {item.quantity}
+                                  </span>
+                                ))}
+                              </div>
+                            </td>
+                            <td>
+                              <strong>{money(order.subtotal)}</strong>
+                              <small className="admin-order-date">
+                                {order.delivery_fee === null
+                                  ? "Delivery: pending"
+                                  : `Delivery: ${money(order.delivery_fee)}`}
+                              </small>
+                              <small className="admin-order-date">
+                                {order.total === null
+                                  ? "Final total pending"
+                                  : `Total: ${money(order.total)}`}
+                              </small>
+                            </td>
+                            <td>
+                              <span className={`admin-order-status ${String(order.payment_status).toLowerCase()}`}>
+                                {String(order.payment_status).replaceAll("_", " ")}
+                              </span>
+                            </td>
+                            <td>
+                              <span className={`admin-order-status ${String(order.status).toLowerCase()}`}>
+                                {String(order.status).replaceAll("_", " ")}
+                              </span>
+                            </td>
+                            <td>
+                              <span className={`admin-order-status ${String(order.reservation_status).toLowerCase()}`}>
+                                {String(order.reservation_status).replaceAll("_", " ")}
+                              </span>
+                              {order.reservation_status === "reserved" && order.reservation_expires_at && (
+                                <small className="admin-order-date">
+                                  Expires {new Date(order.reservation_expires_at).toLocaleString("en-KE", {
+                                    dateStyle: "medium",
+                                    timeStyle: "short",
+                                  })}
+                                </small>
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                );
+              })()}
+            </section>
+          )}
+
+          {activePage === "Customers" && (
+            <section className="admin-panel">
+              <div className="admin-panel-heading">
+                <div>
+                  <h2>Customer directory</h2>
+                  <p>{customers.length} customers from {orders.length} recorded orders</p>
+                </div>
+              </div>
+
+              {ordersLoading && (
+                <div className="admin-orders-message">Loading customer records...</div>
+              )}
+
+              {!ordersLoading && ordersError && (
+                <div className="admin-orders-error">{ordersError}</div>
+              )}
+
+              {!ordersLoading && !ordersError && orders.length === 0 && (
+                <div className="admin-orders-message">
+                  <strong>No customers yet</strong>
+                  <span>Customers will appear here when orders are placed.</span>
+                </div>
+              )}
+
+              {!ordersLoading && !ordersError && orders.length > 0 && (
+                <>
+                  <div className="admin-customer-toolbar">
+                    <input
+                      type="search"
+                      className="admin-customer-search"
+                      placeholder="Search name, phone or email..."
+                      value={customerSearch}
+                      onChange={(event) => setCustomerSearch(event.target.value)}
+                    />
+                    <span>{filteredCustomers.length} results</span>
+                  </div>
+
+                  {filteredCustomers.length === 0 ? (
+                    <div className="admin-orders-message">
+                      <strong>No matching customers</strong>
+                      <span>Try another name, phone number or email.</span>
+                    </div>
+                  ) : (
+                    <div className="admin-table-wrap">
+                      <table className="admin-product-table admin-customer-table">
+                        <thead>
+                          <tr>
+                            <th>Customer</th>
+                            <th>Contact</th>
+                            <th>Orders</th>
+                            <th>Product value</th>
+                            <th>Latest order</th>
+                            <th>History</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {filteredCustomers.map((customer) => (
+                            <tr key={customer.key}>
+                              <td><strong>{customer.name}</strong></td>
+                              <td>
+                                <strong>{customer.phone || "No phone"}</strong>
+                                {customer.email && (
+                                  <small className="admin-order-date">{customer.email}</small>
+                                )}
+                              </td>
+                              <td>{customer.orders.length}</td>
+                              <td><strong>{money(customer.productValue)}</strong></td>
+                              <td>
+                                {new Date(customer.orders[0].created_at).toLocaleDateString("en-KE", {
+                                  dateStyle: "medium",
+                                })}
+                              </td>
+                              <td>
+                                <button
+                                  type="button"
+                                  className="admin-customer-history-button"
+                                  onClick={() => setSelectedCustomerKey(
+                                    selectedCustomerKey === customer.key ? null : customer.key
+                                  )}
+                                >
+                                  {selectedCustomerKey === customer.key ? "Close" : "View history"}
+                                </button>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+
+                  {selectedCustomer && (
+                    <div className="admin-customer-history">
+                      <div className="admin-panel-heading">
+                        <div>
+                          <h2>{selectedCustomer.name}</h2>
+                          <p>
+                            {selectedCustomer.phone || "No phone provided"}
+                            {selectedCustomer.email ? ` · ${selectedCustomer.email}` : ""}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedCustomerKey(null)}
+                        >
+                          Close history
+                        </button>
+                      </div>
+
+                      <div className="admin-customer-history-summary">
+                        <span>{selectedCustomer.orders.length} orders</span>
+                        <strong>{money(selectedCustomer.productValue)} product value</strong>
+                      </div>
+
+                      <div className="admin-customer-order-list">
+                        {selectedCustomer.orders.map((order) => (
+                          <div className="admin-customer-order" key={order.id}>
+                            <div>
+                              <strong>{order.order_number}</strong>
+                              <small>
+                                {new Date(order.created_at).toLocaleDateString("en-KE", {
+                                  dateStyle: "medium",
+                                })}
+                              </small>
+                              <small>
+                                {(order.items || []).map((item) =>
+                                  `${item.product_name} · Size ${item.product_size} × ${item.quantity}`
+                                ).join(", ") || "No item details"}
+                              </small>
+                            </div>
+                            <div>
+                              <strong>{money(order.subtotal)}</strong>
+                              <small>{String(order.status || "unknown").replaceAll("_", " ")}</small>
+                            </div>
+                            <button
+                              type="button"
+                              className="admin-customer-history-button"
+                              onClick={() => openOrder(order)}
+                            >
+                              Open order
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
+            </section>
+          )}
+
+          {activePage !== "Overview" && activePage !== "Products" && activePage !== "Orders" && activePage !== "Customers" && (
             <section className="admin-panel admin-coming-soon">
               <div className="admin-coming-icon"><MoreHorizontal size={30} /></div>
               <span className="admin-eyebrow">UPCOMING FEATURE</span>
@@ -524,6 +1469,299 @@ function AdminDashboard({ onSignOut }) {
           )}
         </div>
       </main>
+
+      {selectedOrder && (
+        <div className="admin-form-backdrop" onClick={() => setSelectedOrder(null)}>
+          <section
+            className="admin-product-form admin-order-drawer"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="admin-order-drawer-title"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="admin-form-heading">
+              <div>
+                <span className="admin-eyebrow">ORDER DETAILS</span>
+                <h2 id="admin-order-drawer-title">{selectedOrder.order_number}</h2>
+                <small className="admin-order-date">
+                  Placed {new Date(selectedOrder.created_at).toLocaleString("en-KE", {
+                    dateStyle: "medium",
+                    timeStyle: "short",
+                  })}
+                </small>
+              </div>
+              <button type="button" onClick={() => setSelectedOrder(null)} aria-label="Close order details">
+                <X size={21} />
+              </button>
+            </div>
+
+            <div className="admin-order-detail-section">
+              <h3>Customer</h3>
+              <p><strong>{selectedOrder.customer_name}</strong></p>
+              <p>{selectedOrder.customer_phone}</p>
+              <p>{selectedOrder.customer_email || "No email provided"}</p>
+            </div>
+
+            <div className="admin-order-detail-section">
+              <h3>Delivery information</h3>
+              <p>{[selectedOrder.delivery_address, selectedOrder.town, selectedOrder.county].filter(Boolean).join(", ") || "No delivery address provided"}</p>
+              <p>{selectedOrder.delivery_instructions || "No delivery instructions"}</p>
+              <p className="admin-order-detail-muted">
+                Delivery fee: {selectedOrder.delivery_fee === null ? "Awaiting confirmation" : money(selectedOrder.delivery_fee)}
+              </p>
+            </div>
+
+            <div className="admin-order-detail-section admin-delivery-fee-editor">
+              <h3>Delivery fee confirmation</h3>
+
+              {selectedOrder.delivery_fee_set_at && (
+                <p className="admin-order-detail-muted">
+                  Last set by administrator
+                  {selectedOrder.delivery_fee_set_by
+                    ? ` (${selectedOrder.delivery_fee_set_by.slice(0, 8)})`
+                    : ""}
+                  on {new Date(selectedOrder.delivery_fee_set_at).toLocaleString("en-KE", {
+                    dateStyle: "medium",
+                    timeStyle: "short",
+                  })}
+                </p>
+              )}
+
+              {selectedOrder.status && (
+                selectedOrder.status === "pending_confirmation" ||
+                selectedOrder.status === "awaiting_payment"
+              ) &&
+              selectedOrder.payment_status === "unpaid" &&
+              selectedOrder.reservation_status === "reserved" &&
+              selectedOrder.reservation_expires_at &&
+              new Date(selectedOrder.reservation_expires_at).getTime() > orderOpenedAt ? (
+                <form onSubmit={saveDeliveryFee} className="admin-delivery-fee-form">
+                  <label htmlFor="admin-delivery-fee-input">
+                    Delivery fee (KES)
+                  </label>
+                  <input
+                    id="admin-delivery-fee-input"
+                    type="number"
+                    min="0"
+                    max="1000000"
+                    step="0.01"
+                    inputMode="decimal"
+                    placeholder="Enter delivery fee"
+                    value={deliveryFeeInput}
+                    onChange={(event) => {
+                      setDeliveryFeeInput(event.target.value);
+                      setDeliveryFeeError("");
+                    }}
+                    disabled={deliveryFeeSaving}
+                    required
+                  />
+
+                  <p className="admin-order-detail-muted">
+                    Enter the confirmed fee for this customer's destination. The final total is recalculated when saved.
+                  </p>
+
+                  {deliveryFeeError && (
+                    <p className="admin-delivery-fee-error" role="alert">
+                      {deliveryFeeError}
+                    </p>
+                  )}
+
+                  <button
+                    type="submit"
+                    className="admin-delivery-fee-save"
+                    disabled={deliveryFeeSaving || !deliveryFeeInput.trim()}
+                  >
+                    {deliveryFeeSaving ? "Saving delivery fee..." : "Save delivery fee"}
+                  </button>
+                </form>
+              ) : (
+                <p className="admin-order-detail-muted">
+                  Delivery fee editing is unavailable because this order is no longer eligible for a fee update.
+                </p>
+              )}
+            </div>
+
+            <div className="admin-order-detail-section">
+              <h3>Items ordered</h3>
+              <div className="admin-order-detail-items">
+                {selectedOrder.items.map((item, index) => (
+                  <div className="admin-order-detail-item" key={`${selectedOrder.id}-${index}`}>
+                    <div>
+                      <strong>{item.product_name}</strong>
+                      <span>Size {item.product_size} · Quantity {item.quantity}</span>
+                    </div>
+                    <strong>{money(item.unit_price * item.quantity)}</strong>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="admin-order-detail-section admin-order-summary">
+              <h3>Order summary</h3>
+              <div><span>Products subtotal</span><strong>{money(selectedOrder.subtotal)}</strong></div>
+              <div><span>Delivery</span><strong>{selectedOrder.delivery_fee === null ? "Pending" : money(selectedOrder.delivery_fee)}</strong></div>
+              <div className="admin-order-total">
+                <span>Final total</span>
+                <strong>{selectedOrder.total === null ? "Awaiting delivery fee" : money(selectedOrder.total)}</strong>
+              </div>
+            </div>
+
+            <div className="admin-order-detail-section admin-payment-review">
+              <h3>M-Pesa payment review</h3>
+
+              {selectedOrder.payments?.filter(
+                (payment) => payment.payment_method === "manual"
+              ).length ? (
+                selectedOrder.payments
+                  .filter((payment) => payment.payment_method === "manual")
+                  .map((payment) => (
+                    <article className="admin-payment-card" key={payment.id}>
+                      <div className="admin-payment-card-heading">
+                        <strong>{payment.provider_reference}</strong>
+                        <span className={`admin-payment-status ${payment.status}`}>
+                          {payment.status}
+                        </span>
+                      </div>
+
+                      <div className="admin-payment-card-details">
+                        <div><span>Claimed amount</span><strong>{money(payment.amount)}</strong></div>
+                        <div><span>Payer phone</span><strong>{payment.phone_number || "Not provided"}</strong></div>
+                        <div><span>Submitted</span><strong>{new Date(payment.created_at).toLocaleString("en-KE", {
+                          dateStyle: "medium",
+                          timeStyle: "short",
+                        })}</strong></div>
+                        {payment.reviewed_at && (
+                          <div><span>Reviewed</span><strong>{new Date(payment.reviewed_at).toLocaleString("en-KE", {
+                            dateStyle: "medium",
+                            timeStyle: "short",
+                          })}</strong></div>
+                        )}
+                      </div>
+
+                      {payment.status === "pending" ? (
+                        <div className="admin-payment-actions">
+                          <button
+                            type="button"
+                            className="admin-payment-verify"
+                            onClick={() => reviewManualMpesaPayment(payment, "verify")}
+                            disabled={paymentActionId !== null}
+                          >
+                            {paymentActionId === payment.id ? "Processing..." : "Verify payment"}
+                          </button>
+                          <button
+                            type="button"
+                            className="admin-payment-reject"
+                            onClick={() => reviewManualMpesaPayment(payment, "reject")}
+                            disabled={paymentActionId !== null}
+                          >
+                            Reject claim
+                          </button>
+                        </div>
+                      ) : (
+                        <p className="admin-order-detail-muted">
+                          This payment claim has already been reviewed.
+                        </p>
+                      )}
+                    </article>
+                  ))
+              ) : (
+                <p className="admin-order-detail-muted">
+                  No M-Pesa payment claim has been submitted for this order yet.
+                </p>
+              )}
+              <p className="admin-payment-review-warning">
+                Only verify after checking the actual M-Pesa transaction in the recipient's account. A customer-submitted reference is not proof of payment. Verification marks the order paid, but dispatch must be authorized separately.
+              </p>
+            </div>
+
+            <div className="admin-order-detail-section admin-fulfilment">
+              <h3>Fulfilment</h3>
+
+              {selectedOrder.dispatched_at ? (
+                <>
+                  <p className="admin-order-detail-muted">
+                    Dispatched on {new Date(selectedOrder.dispatched_at).toLocaleString("en-KE", {
+                      dateStyle: "medium",
+                      timeStyle: "short",
+                    })}
+                  </p>
+                  {selectedOrder.dispatched_by && (
+                    <p className="admin-order-detail-muted">
+                      Dispatched by administrator {selectedOrder.dispatched_by.slice(0, 8)}
+                    </p>
+                  )}
+                  <p className="admin-order-detail-muted">
+                    Stock has been deducted and the reservation consumed. Update delivery status separately when the customer receives the order.
+                  </p>
+                </>
+              ) : (
+                <>
+                  <p className="admin-order-detail-muted">
+                    Dispatch requires verified full payment, a confirmed delivery fee and an active stock reservation.
+                  </p>
+
+                  {selectedOrder.payment_status === "paid" &&
+                  ["paid", "processing"].includes(selectedOrder.status) &&
+                  selectedOrder.reservation_status === "reserved" &&
+                  selectedOrder.delivery_fee !== null &&
+                  selectedOrder.total !== null ? (
+                    <button
+                      type="button"
+                      className="admin-dispatch-button"
+                      onClick={dispatchOrder}
+                      disabled={dispatchingOrderId !== null || paymentActionId !== null}
+                    >
+                      {dispatchingOrderId === selectedOrder.id
+                        ? "Dispatching order..."
+                        : "Confirm dispatch"}
+                    </button>
+                  ) : (
+                    <p className="admin-order-detail-muted">
+                      Dispatch is locked until all payment, delivery and reservation requirements are satisfied.
+                    </p>
+                  )}
+                </>
+              )}
+            </div>
+
+            <div className="admin-order-detail-section">
+              <h3>Current status</h3>
+              <div className="admin-order-detail-statuses">
+                <div>
+                  <span>Order</span>
+                  <strong className={`admin-order-status ${String(selectedOrder.status).toLowerCase()}`}>
+                    {String(selectedOrder.status).replaceAll("_", " ")}
+                  </strong>
+                </div>
+                <div>
+                  <span>Payment</span>
+                  <strong className={`admin-order-status ${String(selectedOrder.payment_status).toLowerCase()}`}>
+                    {String(selectedOrder.payment_status).replaceAll("_", " ")}
+                  </strong>
+                </div>
+                <div>
+                  <span>Stock reservation</span>
+                  <strong className={`admin-order-status ${String(selectedOrder.reservation_status).toLowerCase()}`}>
+                    {String(selectedOrder.reservation_status).replaceAll("_", " ")}
+                  </strong>
+                </div>
+              </div>
+              {selectedOrder.reservation_status === "reserved" && selectedOrder.reservation_expires_at && (
+                <p className="admin-order-detail-muted">
+                  Reservation expires {new Date(selectedOrder.reservation_expires_at).toLocaleString("en-KE", {
+                    dateStyle: "medium",
+                    timeStyle: "short",
+                  })}
+                </p>
+              )}
+            </div>
+
+            <p className="admin-order-readonly-note">
+              Delivery fees and submitted M-Pesa claims can be reviewed here. Payment verification does not authorize dispatch or change fulfilment status.
+            </p>
+          </section>
+        </div>
+      )}
 
       {showForm && (
         <div className="admin-form-backdrop" onClick={() => !productSaving && setShowForm(false)}>
@@ -742,6 +1980,10 @@ function AdminApp() {
       }
 
       setSession(currentSession);
+      if (!currentSession?.user?.id) {
+        setIsAdmin(false);
+        setRoleChecking(false);
+      }
       setAuthChecking(false);
     });
 
@@ -753,6 +1995,10 @@ function AdminApp() {
       }
 
       setSession(data?.session || null);
+      if (!data?.session?.user?.id) {
+        setIsAdmin(false);
+        setRoleChecking(false);
+      }
       setAuthChecking(false);
     });
 
@@ -764,15 +2010,10 @@ function AdminApp() {
 
   useEffect(() => {
     if (recoveryMode) {
-      setRoleChecking(false);
       return;
     }
 
-    if (!session?.user?.id) {
-      setIsAdmin(false);
-      setRoleChecking(false);
-      return;
-    }
+    if (!session?.user?.id) return;
 
     let active = true;
 

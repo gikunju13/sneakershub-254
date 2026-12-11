@@ -30,3 +30,4 @@ dist-ssr
 
 # Vercel local configuration
 .vercel
+.env*

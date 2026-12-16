@@ -7,6 +7,7 @@ import {
   verifyCloudManualMpesaPayment,
   rejectCloudManualMpesaPayment,
   dispatchCloudOrder,
+  createWhatsAppCloudOrder,
 } from "./lib/cloudOrders";
 import { supabase } from "./lib/supabase";
 import {
@@ -33,7 +34,92 @@ import "./Admin.css";
 
 const money = (amount) => `KSh ${amount.toLocaleString("en-KE")}`;
 
-function AdminDashboard({ onSignOut }) {
+const WHATSAPP_ORDER_IDEMPOTENCY_STORAGE_KEY =
+  "sneakershub.admin.whatsapp-order.idempotency.v1";
+const WHATSAPP_ORDER_PENDING_STORAGE_KEY =
+  "sneakershub.admin.whatsapp-order.pending.v1";
+
+function getWhatsAppOrderIdempotencyToken() {
+  try {
+    const existing = window.sessionStorage.getItem(
+      WHATSAPP_ORDER_IDEMPOTENCY_STORAGE_KEY
+    );
+
+    if (existing !== null) {
+      if (!/^[A-Za-z0-9_-]{43}$/.test(existing)) {
+        throw new Error("WHATSAPP_ORDER_SESSION_INVALID");
+      }
+      return existing;
+    }
+
+    if (!window.crypto?.getRandomValues) {
+      throw new Error("WHATSAPP_ORDER_SESSION_UNAVAILABLE");
+    }
+
+    const bytes = window.crypto.getRandomValues(new Uint8Array(32));
+    const token = btoa(String.fromCharCode(...bytes))
+      .replace(/\+/g, "-")
+      .replace(/\//g, "_")
+      .replace(/=+$/g, "");
+
+    window.sessionStorage.setItem(
+      WHATSAPP_ORDER_IDEMPOTENCY_STORAGE_KEY,
+      token
+    );
+
+    if (
+      window.sessionStorage.getItem(WHATSAPP_ORDER_IDEMPOTENCY_STORAGE_KEY) !==
+      token
+    ) {
+      throw new Error("WHATSAPP_ORDER_SESSION_UNAVAILABLE");
+    }
+
+    return token;
+  } catch (error) {
+    if (
+      error.message === "WHATSAPP_ORDER_SESSION_INVALID" ||
+      error.message === "WHATSAPP_ORDER_SESSION_UNAVAILABLE"
+    ) {
+      throw error;
+    }
+    throw new Error("WHATSAPP_ORDER_SESSION_UNAVAILABLE");
+  }
+}
+
+function getSavedWhatsAppOrderAttempt() {
+  try {
+    const raw = window.sessionStorage.getItem(
+      WHATSAPP_ORDER_PENDING_STORAGE_KEY
+    );
+    if (!raw) return null;
+
+    const attempt = JSON.parse(raw);
+    const payload = attempt?.payload;
+    const token = attempt?.token;
+
+    if (
+      !/^[A-Za-z0-9_-]{43}$/.test(token || "") ||
+      payload?.idempotency_token !== token ||
+      typeof payload.customer_name !== "string" ||
+      typeof payload.customer_phone !== "string" ||
+      typeof payload.county !== "string" ||
+      typeof payload.town !== "string" ||
+      typeof payload.delivery_address !== "string" ||
+      !Array.isArray(payload.items) ||
+      payload.items.length < 1 ||
+      payload.items.length > 30
+    ) {
+      return null;
+    }
+
+    return attempt;
+  } catch (error) {
+    console.error("Could not restore the pending WhatsApp order:", error);
+    return null;
+  }
+}
+
+function AdminDashboard({ session, onSignOut }) {
   const { notify, confirmAction } = useNotifications();
   const [products, setProducts] = useState([]);
   const [orders, setOrders] = useState([]);
@@ -41,6 +127,37 @@ function AdminDashboard({ onSignOut }) {
   const [ordersRefreshing, setOrdersRefreshing] = useState(false);
   const [ordersError, setOrdersError] = useState("");
   const [ordersSearch, setOrdersSearch] = useState("");
+  const [whatsAppDraft] = useState(() => getSavedWhatsAppOrderAttempt());
+  const [whatsAppOrderOpen, setWhatsAppOrderOpen] = useState(Boolean(whatsAppDraft));
+  const [whatsAppCustomerName, setWhatsAppCustomerName] = useState(
+    () => whatsAppDraft?.payload.customer_name || ""
+  );
+  const [whatsAppCustomerPhone, setWhatsAppCustomerPhone] = useState(
+    () => whatsAppDraft?.payload.customer_phone || ""
+  );
+  const [whatsAppCustomerEmail, setWhatsAppCustomerEmail] = useState(
+    () => whatsAppDraft?.payload.customer_email || ""
+  );
+  const [whatsAppCounty, setWhatsAppCounty] = useState(
+    () => whatsAppDraft?.payload.county || ""
+  );
+  const [whatsAppTown, setWhatsAppTown] = useState(
+    () => whatsAppDraft?.payload.town || ""
+  );
+  const [whatsAppDeliveryAddress, setWhatsAppDeliveryAddress] = useState(
+    () => whatsAppDraft?.payload.delivery_address || ""
+  );
+  const [whatsAppDeliveryInstructions, setWhatsAppDeliveryInstructions] = useState(
+    () => whatsAppDraft?.payload.delivery_instructions || ""
+  );
+  const [whatsAppCartItems, setWhatsAppCartItems] = useState(
+    () => whatsAppDraft?.payload.items || []
+  );
+  const [whatsAppSubmitting, setWhatsAppSubmitting] = useState(false);
+  const [whatsAppOrderError, setWhatsAppOrderError] = useState("");
+  const [whatsAppOrderResult, setWhatsAppOrderResult] = useState(null);
+  const [whatsAppOrderResultCheckedAt, setWhatsAppOrderResultCheckedAt] = useState(null);
+  const [whatsAppPendingAttempt, setWhatsAppPendingAttempt] = useState(whatsAppDraft);
   const [selectedOrder, setSelectedOrder] = useState(null);
   const [orderOpenedAt, setOrderOpenedAt] = useState(0);
   const [deliveryFeeInput, setDeliveryFeeInput] = useState("");
@@ -58,6 +175,7 @@ function AdminDashboard({ onSignOut }) {
   const [search, setSearch] = useState("");
   const [productQuickFilter, setProductQuickFilter] = useState("all");
   const [orderQuickFilter, setOrderQuickFilter] = useState("all");
+  const [orderSourceFilter, setOrderSourceFilter] = useState("all");
   const [customerSearch, setCustomerSearch] = useState("");
   const [selectedCustomerKey, setSelectedCustomerKey] = useState(null);
   const [newProduct, setNewProduct] = useState({
@@ -143,6 +261,145 @@ function AdminDashboard({ onSignOut }) {
       active = false;
     };
   }, [activePage]);
+
+  async function submitWhatsAppOrder(event) {
+    event.preventDefault();
+
+    if (whatsAppSubmitting) return;
+
+    setWhatsAppOrderError("");
+
+    let attempt = whatsAppPendingAttempt;
+
+    if (!attempt) {
+      if (
+        !whatsAppCustomerName.trim() ||
+        !whatsAppCustomerPhone.trim() ||
+        !whatsAppCounty.trim() ||
+        !whatsAppTown.trim() ||
+        !whatsAppDeliveryAddress.trim() ||
+        whatsAppCartItems.length === 0
+      ) {
+        setWhatsAppOrderError(
+          "Complete the required customer and delivery details, then add at least one item."
+        );
+        return;
+      }
+
+      let idempotencyToken;
+
+      try {
+        idempotencyToken = getWhatsAppOrderIdempotencyToken();
+      } catch {
+        setWhatsAppOrderError(
+          "A secure order session could not be created. Refresh the dashboard and try again."
+        );
+        return;
+      }
+
+      attempt = {
+        token: idempotencyToken,
+        payload: {
+          customer_name: whatsAppCustomerName.trim(),
+          customer_phone: whatsAppCustomerPhone.trim(),
+          customer_email: whatsAppCustomerEmail.trim(),
+          county: whatsAppCounty.trim(),
+          town: whatsAppTown.trim(),
+          delivery_address: whatsAppDeliveryAddress.trim(),
+          delivery_instructions: whatsAppDeliveryInstructions.trim(),
+          items: whatsAppCartItems.map((item) => ({
+            product_id: Number(item.product_id),
+            size: String(item.size),
+            quantity: Number(item.quantity),
+          })),
+          idempotency_token: idempotencyToken,
+        },
+      };
+
+      try {
+        window.sessionStorage.setItem(
+          WHATSAPP_ORDER_PENDING_STORAGE_KEY,
+          JSON.stringify(attempt)
+        );
+      } catch (storageError) {
+        console.error("Could not save the pending WhatsApp order:", storageError);
+        setWhatsAppOrderError(
+          "The order details could not be saved for safe retry. Check browser storage and try again. The order has not been submitted."
+        );
+        return;
+      }
+
+      setWhatsAppPendingAttempt(attempt);
+    }
+
+    if (!session?.access_token) {
+      setWhatsAppOrderError(
+        "Your admin session has expired. Sign in again before creating this order."
+      );
+      return;
+    }
+
+    setWhatsAppSubmitting(true);
+
+    try {
+      const result = await createWhatsAppCloudOrder(
+        session.access_token,
+        attempt.payload
+      );
+
+      setWhatsAppOrderResult({
+        ...result,
+        reservation_checked_at: Date.now(),
+      });
+      setWhatsAppOrderResultCheckedAt(Date.now());
+      setWhatsAppPendingAttempt(null);
+
+      try {
+        window.sessionStorage.removeItem(
+          WHATSAPP_ORDER_IDEMPOTENCY_STORAGE_KEY
+        );
+        window.sessionStorage.removeItem(
+          WHATSAPP_ORDER_PENDING_STORAGE_KEY
+        );
+      } catch (storageError) {
+        console.error("Could not clear the completed order session:", storageError);
+      }
+
+      setWhatsAppCustomerName("");
+      setWhatsAppCustomerPhone("");
+      setWhatsAppCustomerEmail("");
+      setWhatsAppCounty("");
+      setWhatsAppTown("");
+      setWhatsAppDeliveryAddress("");
+      setWhatsAppDeliveryInstructions("");
+      setWhatsAppCartItems([]);
+
+      notify({
+        type: "success",
+        title: "WhatsApp order created",
+        message: `${result.order.order_number} was created and stock was reserved.`,
+      });
+
+      try {
+        const latestOrders = await getCloudOrders();
+        setOrders(latestOrders);
+      } catch (refreshError) {
+        console.error("WhatsApp order created, but order refresh failed:", refreshError);
+        notify({
+          type: "error",
+          title: "Order list needs refreshing",
+          message: "The order was created successfully, but the latest order list could not be retrieved.",
+        });
+      }
+    } catch (error) {
+      console.error("Could not create WhatsApp order:", error);
+      setWhatsAppOrderError(
+        `${error.message || "The order could not be created."} The submitted details are locked so you can safely retry the same request.`
+      );
+    } finally {
+      setWhatsAppSubmitting(false);
+    }
+  }
 
   function openOrder(order) {
     setSelectedOrder(order);
@@ -1127,23 +1384,73 @@ function AdminDashboard({ onSignOut }) {
                   <h2>Customer orders</h2>
                   <p>{orders.length} order{orders.length === 1 ? "" : "s"} retrieved from your store</p>
                 </div>
-                <div className="admin-search">
-                  <Search size={17} />
-                  <input
-                    placeholder="Search order or customer..."
-                    value={ordersSearch}
-                    onChange={(event) => setOrdersSearch(event.target.value)}
-                  />
+                <div className="admin-orders-heading-actions">
                   <button
                     type="button"
-                    className="admin-orders-refresh"
+                    className="admin-whatsapp-new-order"
+                    onClick={() => {
+                      if (!whatsAppPendingAttempt) {
+                        setWhatsAppOrderError("");
+                        setWhatsAppOrderResult(null);
+                      }
+                      setWhatsAppOrderOpen(true);
+                    }}
+                  >
+                    <Plus size={15} />
+                    New WhatsApp order
+                  </button>
+                  <div className="admin-search">
+                    <Search size={17} />
+                    <input
+                      placeholder="Search order or customer..."
+                      value={ordersSearch}
+                      onChange={(event) => setOrdersSearch(event.target.value)}
+                    />
+                    <button
+                      type="button"
+                      className="admin-orders-refresh"
                     onClick={refreshOrders}
                     disabled={ordersLoading || ordersRefreshing}
                   >
                     <RefreshCw size={14} className={ordersRefreshing ? "admin-refresh-spinning" : ""} />
                     {ordersRefreshing ? "Refreshing..." : "Refresh"}
-                  </button>
+                    </button>
+                  </div>
                 </div>
+              </div>
+
+              <div className="admin-order-source-stats">
+                <div className="admin-order-source-stat">
+                  <span>Total orders</span>
+                  <strong>{orders.length}</strong>
+                </div>
+                <div className="admin-order-source-stat">
+                  <span>WhatsApp orders</span>
+                  <strong>{orders.filter((order) => order.source === "whatsapp").length}</strong>
+                </div>
+                <div className="admin-order-source-stat">
+                  <span>Website orders</span>
+                  <strong>{orders.filter((order) => order.source === "website").length}</strong>
+                </div>
+              </div>
+
+              <div className="admin-order-source-filters" aria-label="Filter orders by source">
+                <span>Order channel</span>
+                {[
+                  { value: "all", label: "All channels" },
+                  { value: "whatsapp", label: "WhatsApp" },
+                  { value: "website", label: "Website" },
+                ].map((filter) => (
+                  <button
+                    key={filter.value}
+                    type="button"
+                    className={orderSourceFilter === filter.value ? "active" : ""}
+                    aria-pressed={orderSourceFilter === filter.value}
+                    onClick={() => setOrderSourceFilter(filter.value)}
+                  >
+                    {filter.label}
+                  </button>
+                ))}
               </div>
 
               {ordersLoading && (
@@ -1170,6 +1477,7 @@ function AdminDashboard({ onSignOut }) {
                 const filteredOrders = orders.filter((order) => {
                   const searchable = [
                     order.order_number,
+                    order.source,
                     order.customer_name,
                     order.customer_phone,
                     order.customer_email,
@@ -1181,6 +1489,9 @@ function AdminDashboard({ onSignOut }) {
                   ].join(" ").toLowerCase();
 
                   const isActive = !["cancelled", "completed"].includes(order.status);
+                  const matchesSource =
+                    orderSourceFilter === "all" ||
+                    order.source === orderSourceFilter;
                   const matchesFilter =
                     orderQuickFilter === "all" ||
                     (orderQuickFilter === "active" && isActive) ||
@@ -1190,7 +1501,7 @@ function AdminDashboard({ onSignOut }) {
                       order.payment_status === "unpaid" &&
                       order.delivery_fee !== null);
 
-                  return searchable.includes(query) && matchesFilter;
+                  return searchable.includes(query) && matchesSource && matchesFilter;
                 });
 
                 return filteredOrders.length === 0 ? (
@@ -1203,6 +1514,7 @@ function AdminDashboard({ onSignOut }) {
                       <thead>
                         <tr>
                           <th>Order</th>
+                          <th>Source</th>
                           <th>Customer</th>
                           <th>Items</th>
                           <th>Order value</th>
@@ -1238,6 +1550,11 @@ function AdminDashboard({ onSignOut }) {
                                   timeStyle: "short",
                                 })}
                               </small>
+                            </td>
+                            <td>
+                              <span className={`admin-order-status ${order.source === "whatsapp" ? "paid" : "pending"}`}>
+                                {order.source === "whatsapp" ? "WhatsApp" : "Website"}
+                              </span>
                             </td>
                             <td>
                               <strong>{order.customer_name}</strong>
@@ -1469,6 +1786,369 @@ function AdminDashboard({ onSignOut }) {
           )}
         </div>
       </main>
+
+      {whatsAppOrderOpen && (
+        <div
+          className="admin-form-backdrop"
+          onClick={() => !whatsAppSubmitting && setWhatsAppOrderOpen(false)}
+        >
+          <section
+            className="admin-product-form admin-order-drawer admin-whatsapp-order-drawer"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="admin-whatsapp-order-title"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="admin-form-heading">
+              <div>
+                <span className="admin-eyebrow">MANUAL ORDER ENTRY</span>
+                <h2 id="admin-whatsapp-order-title">New WhatsApp order</h2>
+                <p className="admin-whatsapp-intro">
+                  Record an order agreed with a customer in WhatsApp. Creating it reserves stock and generates a tracking link.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setWhatsAppOrderOpen(false)}
+                disabled={whatsAppSubmitting}
+                aria-label="Close WhatsApp order form"
+              >
+                <X size={21} />
+              </button>
+            </div>
+
+            {whatsAppOrderResult ? (
+              <div className="admin-whatsapp-success" role="status">
+                <h3>Order created successfully</h3>
+                <p>
+                  Order <strong>{whatsAppOrderResult.order.order_number}</strong>{" "}
+                  {whatsAppOrderResult.order.reservation_status === "reserved" &&
+                  whatsAppOrderResult.order.reservation_expires_at &&
+                  new Date(whatsAppOrderResult.order.reservation_expires_at).getTime() > whatsAppOrderResultCheckedAt
+                    ? "has been created and stock is currently reserved."
+                    : whatsAppOrderResult.order.reservation_status === "reserved"
+                      ? "has been created, but its reservation may have expired. Check the order before confirming stock."
+                      : `has been created. Stock reservation status: ${whatsAppOrderResult.order.reservation_status || "unknown"}.`}
+                </p>
+                <label>Customer tracking link</label>
+                <a
+                  href={`${window.location.origin}${whatsAppOrderResult.tracking_path}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="admin-whatsapp-tracking-link"
+                >
+                  {`${window.location.origin}${whatsAppOrderResult.tracking_path}`}
+                </a>
+                <button
+                  type="button"
+                  className="admin-primary-button"
+                  onClick={async () => {
+                    try {
+                      await navigator.clipboard.writeText(
+                        `${window.location.origin}${whatsAppOrderResult.tracking_path}`
+                      );
+                      notify({
+                        type: "success",
+                        title: "Tracking link copied",
+                        message: "You can now paste the link into the customer's WhatsApp chat.",
+                      });
+                    } catch {
+                      notify({
+                        type: "error",
+                        title: "Could not copy link",
+                        message: "Select and copy the tracking link above.",
+                      });
+                    }
+                  }}
+                >
+                  Copy tracking link
+                </button>
+                <p className="admin-form-note">
+                  Send this link to the customer in WhatsApp. Payment is not verified by creating the order.
+                </p>
+                <button
+                  type="button"
+                  className="admin-whatsapp-secondary"
+                  onClick={() => setWhatsAppOrderOpen(false)}
+                >
+                  Close
+                </button>
+              </div>
+            ) : (
+              <form onSubmit={submitWhatsAppOrder} className="admin-whatsapp-order-form">
+                {whatsAppPendingAttempt && (
+                  <div className="admin-whatsapp-retry-notice" role="alert">
+                    <strong>Order submission needs confirmation</strong>
+                    <p>
+                      The previous request may have reached the server. Your details are locked. Retry below using the same request to avoid creating a duplicate order.
+                    </p>
+                  </div>
+                )}
+
+                <fieldset disabled={Boolean(whatsAppPendingAttempt) || whatsAppSubmitting}>
+                  <legend>Customer details</legend>
+                  <label>
+                    Customer name *
+                    <input
+                      value={whatsAppCustomerName}
+                      onChange={(event) => setWhatsAppCustomerName(event.target.value)}
+                      maxLength={120}
+                      autoComplete="name"
+                      required
+                    />
+                  </label>
+                  <div className="admin-form-row">
+                    <label>
+                      WhatsApp phone *
+                      <input
+                        value={whatsAppCustomerPhone}
+                        onChange={(event) => setWhatsAppCustomerPhone(event.target.value)}
+                        placeholder="07XXXXXXXX or +2547XXXXXXXX"
+                        maxLength={20}
+                        autoComplete="tel"
+                        required
+                      />
+                    </label>
+                    <label>
+                      Email (optional)
+                      <input
+                        type="email"
+                        value={whatsAppCustomerEmail}
+                        onChange={(event) => setWhatsAppCustomerEmail(event.target.value)}
+                        maxLength={254}
+                        autoComplete="email"
+                      />
+                    </label>
+                  </div>
+
+                  <legend>Delivery details</legend>
+                  <div className="admin-form-row">
+                    <label>
+                      County *
+                      <input
+                        value={whatsAppCounty}
+                        onChange={(event) => setWhatsAppCounty(event.target.value)}
+                        maxLength={100}
+                        required
+                      />
+                    </label>
+                    <label>
+                      Town *
+                      <input
+                        value={whatsAppTown}
+                        onChange={(event) => setWhatsAppTown(event.target.value)}
+                        maxLength={100}
+                        required
+                      />
+                    </label>
+                  </div>
+                  <label>
+                    Delivery address *
+                    <input
+                      value={whatsAppDeliveryAddress}
+                      onChange={(event) => setWhatsAppDeliveryAddress(event.target.value)}
+                      maxLength={250}
+                      required
+                    />
+                  </label>
+                  <label>
+                    Delivery instructions (optional)
+                    <textarea
+                      value={whatsAppDeliveryInstructions}
+                      onChange={(event) => setWhatsAppDeliveryInstructions(event.target.value)}
+                      maxLength={500}
+                      rows={3}
+                    />
+                  </label>
+
+                  <div className="admin-whatsapp-cart-heading">
+                    <legend>Order items</legend>
+                    <button
+                      type="button"
+                      className="admin-whatsapp-add-item"
+                      disabled={
+                        products.filter((product) =>
+                          product.status === "Published" &&
+                          product.sizes?.some((size) => size.availableStock > 0)
+                        ).length === 0
+                      }
+                      onClick={() => {
+                        const eligible = products.filter((product) =>
+                          product.status === "Published" &&
+                          product.sizes?.some((size) => size.availableStock > 0)
+                        );
+                        const firstProduct = eligible[0];
+                        const firstSize = firstProduct?.sizes.find(
+                          (size) => size.availableStock > 0
+                        );
+                        if (!firstProduct || !firstSize) return;
+                        setWhatsAppCartItems((current) => [
+                          ...current,
+                          {
+                            product_id: firstProduct.id,
+                            size: String(firstSize.size),
+                            quantity: 1,
+                          },
+                        ]);
+                      }}
+                    >
+                      <Plus size={14} /> Add item
+                    </button>
+                  </div>
+
+                  {whatsAppCartItems.map((item, index) => {
+                    const product = products.find(
+                      (entry) => entry.id === Number(item.product_id)
+                    );
+                    const availableSizes = product?.sizes?.filter(
+                      (size) => size.availableStock > 0
+                    ) || [];
+                    const selectedSize = product?.sizes?.find(
+                      (size) => String(size.size) === String(item.size)
+                    );
+
+                    return (
+                      <div className="admin-whatsapp-cart-row" key={`${index}-${item.product_id}`}>
+                        <label>
+                          Product
+                          <select
+                            value={item.product_id}
+                            onChange={(event) => {
+                              const nextProduct = products.find(
+                                (entry) => entry.id === Number(event.target.value)
+                              );
+                              const nextSize = nextProduct?.sizes?.find(
+                                (size) => size.availableStock > 0
+                              );
+                              setWhatsAppCartItems((current) =>
+                                current.map((entry, itemIndex) =>
+                                  itemIndex === index
+                                    ? {
+                                        product_id: nextProduct.id,
+                                        size: String(nextSize.size),
+                                        quantity: 1,
+                                      }
+                                    : entry
+                                )
+                              );
+                            }}
+                          >
+                            {products
+                              .filter((entry) =>
+                                entry.status === "Published" &&
+                                entry.sizes?.some((size) => size.availableStock > 0)
+                              )
+                              .map((entry) => (
+                                <option key={entry.id} value={entry.id}>
+                                  {entry.name} · {money(entry.price)}
+                                </option>
+                              ))}
+                          </select>
+                        </label>
+                        <div className="admin-form-row">
+                          <label>
+                            Size
+                            <select
+                              value={item.size}
+                              onChange={(event) =>
+                                setWhatsAppCartItems((current) =>
+                                  current.map((entry, itemIndex) =>
+                                    itemIndex === index
+                                      ? { ...entry, size: event.target.value, quantity: 1 }
+                                      : entry
+                                  )
+                                )
+                              }
+                            >
+                              {availableSizes.map((size) => (
+                                <option key={size.size} value={size.size}>
+                                  {size.size} · {size.availableStock} available
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                          <label>
+                            Quantity
+                            <input
+                              type="number"
+                              min="1"
+                              max={selectedSize?.availableStock || 1}
+                              value={item.quantity}
+                              onChange={(event) =>
+                                setWhatsAppCartItems((current) =>
+                                  current.map((entry, itemIndex) =>
+                                    itemIndex === index
+                                      ? { ...entry, quantity: event.target.value }
+                                      : entry
+                                  )
+                                )
+                              }
+                              required
+                            />
+                          </label>
+                        </div>
+                        <div className="admin-whatsapp-cart-row-footer">
+                          <span>
+                            {product
+                              ? `${money(product.price)} each · ${selectedSize?.availableStock ?? 0} available`
+                              : "Product unavailable"}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setWhatsAppCartItems((current) =>
+                                current.filter((_, itemIndex) => itemIndex !== index)
+                              )
+                            }
+                          >
+                            Remove
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+
+                  {whatsAppCartItems.length === 0 && (
+                    <p className="admin-form-note">
+                      No items added yet. Add at least one published product with available stock.
+                    </p>
+                  )}
+                </fieldset>
+
+                {whatsAppOrderError && (
+                  <p className="admin-whatsapp-error" role="alert">
+                    {whatsAppOrderError}
+                  </p>
+                )}
+
+                <div className="admin-form-actions">
+                  <button
+                    type="button"
+                    onClick={() => setWhatsAppOrderOpen(false)}
+                    disabled={whatsAppSubmitting}
+                  >
+                    Close
+                  </button>
+                  <button
+                    type="submit"
+                    className="admin-primary-button"
+                    disabled={whatsAppSubmitting || (!whatsAppPendingAttempt && whatsAppCartItems.length === 0)}
+                  >
+                    {whatsAppSubmitting
+                      ? "Creating order..."
+                      : whatsAppPendingAttempt
+                        ? "Retry same order"
+                        : "Create WhatsApp order"}
+                  </button>
+                </div>
+                <p className="admin-form-note">
+                  Creating an order reserves stock for 48 hours. Confirm the product, price, size, delivery details and delivery fee with the customer before submitting. Payment must be verified separately.
+                </p>
+              </form>
+            )}
+          </section>
+        </div>
+      )}
 
       {selectedOrder && (
         <div className="admin-form-backdrop" onClick={() => setSelectedOrder(null)}>
@@ -2262,7 +2942,7 @@ function AdminApp() {
   }
 
   if (session && isAdmin) {
-    return <AdminDashboard onSignOut={handleSignOut} />;
+    return <AdminDashboard session={session} onSignOut={handleSignOut} />;
   }
 
   return (

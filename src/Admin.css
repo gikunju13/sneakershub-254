@@ -1742,3 +1742,368 @@
   cursor: wait;
   opacity: .55;
 }
+
+
+/* Orders by sales channel */
+.admin-order-source-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin: 20px 0 16px;
+}
+
+.admin-order-source-stat {
+  padding: 16px 18px;
+  background: #fff;
+  border: 1px solid #eceeea;
+}
+
+.admin-order-source-stat span {
+  display: block;
+  color: #858b83;
+  font-size: 11px;
+}
+
+.admin-order-source-stat strong {
+  display: block;
+  margin-top: 9px;
+  color: #252922;
+  font-family: 'Manrope', sans-serif;
+  font-size: 24px;
+}
+
+.admin-order-source-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 18px;
+}
+
+.admin-order-source-filters > span {
+  margin-right: 5px;
+  color: #777e73;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.admin-order-source-filters button {
+  min-height: 32px;
+  padding: 0 12px;
+  border: 1px solid #e2e7df;
+  border-radius: 4px;
+  background: #fff;
+  color: #626a60;
+  font: inherit;
+  font-size: 10px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.admin-order-source-filters button.active {
+  border-color: #82947f;
+  background: #f0f4ee;
+  color: #40553d;
+}
+
+.admin-order-source-filters button:focus-visible {
+  outline: 2px solid #71866d;
+  outline-offset: 2px;
+}
+
+@media (max-width: 600px) {
+  .admin-order-source-stats {
+    gap: 7px;
+  }
+
+  .admin-order-source-stat {
+    padding: 12px 10px;
+  }
+
+  .admin-order-source-stat strong {
+    font-size: 20px;
+  }
+}
+
+/* WhatsApp order creation */
+.admin-orders-heading-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  min-width: 0;
+}
+
+.admin-whatsapp-new-order,
+.admin-whatsapp-add-item {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 36px;
+  padding: 0 13px;
+  border: 1px solid #d5e4d1;
+  border-radius: 5px;
+  background: #edf5ea;
+  color: #3f6539;
+  font: inherit;
+  font-size: 10px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.admin-whatsapp-new-order:hover,
+.admin-whatsapp-add-item:hover {
+  background: #e2efde;
+}
+
+.admin-whatsapp-new-order:focus-visible,
+.admin-whatsapp-add-item:focus-visible {
+  outline: 2px solid #71866d;
+  outline-offset: 2px;
+}
+
+.admin-whatsapp-order-drawer {
+  width: min(580px, 100%);
+}
+
+.admin-whatsapp-intro {
+  max-width: 390px;
+  margin-top: 8px;
+  color: #7b8377;
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+.admin-whatsapp-order-form {
+  display: flex;
+  flex-direction: column;
+  gap: 17px;
+}
+
+.admin-whatsapp-order-form fieldset {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.admin-whatsapp-order-form legend {
+  width: 100%;
+  margin: 0 0 14px;
+  padding: 14px 0 9px;
+  border-bottom: 1px solid #edf0eb;
+  color: #596452;
+  font-size: 11px;
+  font-weight: 800;
+}
+
+.admin-whatsapp-order-form label {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 7px;
+  margin-bottom: 14px;
+  color: #51584f;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.admin-whatsapp-order-form input,
+.admin-whatsapp-order-form select,
+.admin-whatsapp-order-form textarea {
+  width: 100%;
+  min-width: 0;
+  min-height: 42px;
+  padding: 9px 11px;
+  border: 1px solid #e0e4dd;
+  border-radius: 4px;
+  background: #fff;
+  color: #30362f;
+  font: inherit;
+  font-size: 12px;
+}
+
+.admin-whatsapp-order-form textarea {
+  min-height: 78px;
+  resize: vertical;
+}
+
+.admin-whatsapp-order-form input:focus,
+.admin-whatsapp-order-form select:focus,
+.admin-whatsapp-order-form textarea:focus {
+  outline: 2px solid #9aaf94;
+  outline-offset: 1px;
+}
+
+.admin-whatsapp-order-form fieldset:disabled {
+  opacity: .72;
+}
+
+.admin-whatsapp-cart-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.admin-whatsapp-cart-heading legend {
+  width: auto;
+  flex: 1;
+}
+
+.admin-whatsapp-add-item {
+  min-height: 32px;
+  margin-bottom: 12px;
+  padding: 0 10px;
+}
+
+.admin-whatsapp-add-item:disabled {
+  cursor: not-allowed;
+  opacity: .5;
+}
+
+.admin-whatsapp-cart-row {
+  margin: 0 0 13px;
+  padding: 14px;
+  border: 1px solid #e7ebe4;
+  border-radius: 6px;
+  background: #fafbf9;
+}
+
+.admin-whatsapp-cart-row label {
+  margin-bottom: 12px;
+}
+
+.admin-whatsapp-cart-row-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  color: #788072;
+  font-size: 10px;
+}
+
+.admin-whatsapp-cart-row-footer button,
+.admin-whatsapp-secondary {
+  padding: 7px 10px;
+  border: 1px solid #e2e6df;
+  border-radius: 4px;
+  background: #fff;
+  color: #687360;
+  font: inherit;
+  font-size: 10px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.admin-whatsapp-error {
+  margin: 0;
+  padding: 12px;
+  border: 1px solid #efd5d1;
+  background: #fff7f5;
+  color: #a13d32;
+  font-size: 11px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.admin-whatsapp-retry-notice {
+  padding: 13px;
+  border: 1px solid #eadbb7;
+  background: #fffaf0;
+  color: #765d2c;
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+.admin-whatsapp-retry-notice p {
+  margin: 5px 0 0;
+}
+
+.admin-whatsapp-success {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.admin-whatsapp-success h3 {
+  margin: 0;
+  color: #3f6539;
+  font-size: 18px;
+}
+
+.admin-whatsapp-success p {
+  margin: 0;
+  color: #626a60;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.admin-whatsapp-success label {
+  color: #51584f;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.admin-whatsapp-tracking-link {
+  width: 100%;
+  padding: 12px;
+  border: 1px solid #e0e7dc;
+  background: #f7faf5;
+  color: #45683f;
+  font-size: 11px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.admin-whatsapp-success .admin-primary-button {
+  min-height: 40px;
+  padding: 0 15px;
+  border: 0;
+  border-radius: 4px;
+  background: #456b3f;
+  color: #fff;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+@media (max-width: 900px) {
+  .admin-orders-heading-actions {
+    flex-wrap: wrap;
+    justify-content: flex-start;
+  }
+}
+
+@media (max-width: 600px) {
+  .admin-orders-heading-actions,
+  .admin-orders-heading-actions .admin-search {
+    width: 100%;
+  }
+
+  .admin-orders-heading-actions .admin-search {
+    min-width: 0;
+  }
+
+  .admin-whatsapp-new-order {
+    width: 100%;
+  }
+
+  .admin-whatsapp-order-drawer {
+    padding: 22px 18px;
+  }
+
+  .admin-whatsapp-order-form .admin-form-row {
+    grid-template-columns: 1fr;
+    gap: 0;
+  }
+
+  .admin-whatsapp-cart-row-footer {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+}

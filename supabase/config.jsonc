@@ -507,6 +507,12 @@
       "verify_jwt": false,
       "import_map": "./functions/track-order/deno.json",
       "entrypoint": "./functions/track-order/index.ts"
+    },
+    "create-whatsapp-order": {
+      "enabled": true,
+      "verify_jwt": true,
+      "import_map": "./functions/create-whatsapp-order/deno.json",
+      "entrypoint": "./functions/create-whatsapp-order/index.ts"
     }
   }
 }

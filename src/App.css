@@ -2387,3 +2387,27 @@ img {
   .track-order-mobile { display: flex; font-size: 11px; }
   .tracking-picker { padding: 24px 20px; }
 }
+
+
+/* WhatsApp cart checkout */
+.cart-whatsapp {
+  background: #25D366;
+  color: #fff;
+  text-decoration: none;
+  margin-bottom: 10px;
+}
+
+.cart-whatsapp:hover {
+  background: #1DA851;
+}
+
+.cart-checkout-secondary {
+  background: #fff;
+  color: #171717;
+  border: 1px solid #ddd;
+}
+
+.cart-checkout-secondary:hover {
+  background: #f5f5f5;
+  color: #171717;
+}

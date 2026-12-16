@@ -14,6 +14,7 @@ import {
   RefreshCw,
   ChevronRight,
   Heart,
+  MessageCircle,
 } from "lucide-react";
 import "./App.css";
 
@@ -21,6 +22,29 @@ const fallbackProducts = [];
 
 const formatPrice = (price) =>
   `KSh ${price.toLocaleString("en-KE")}`;
+
+const WHATSAPP_NUMBER = "254792541321";
+
+function buildWhatsAppOrderMessage(cart) {
+  const items = cart.map((item) =>
+    `• ${item.name}\n  Size: ${item.size} | Qty: ${item.quantity}\n  Unit price: ${formatPrice(item.price)} | Line total: ${formatPrice(item.price * item.quantity)}`
+  ).join("\n\n");
+
+  const subtotal = cart.reduce(
+    (total, item) => total + item.price * item.quantity,
+    0
+  );
+
+  return [
+    "Hello SneakersHub 254, I'd like to order:",
+    "",
+    items,
+    "",
+    `Subtotal: ${formatPrice(subtotal)}`,
+    "",
+    "Please confirm availability and the delivery fee (if applicable) before I pay."
+  ].join("\n");
+}
 
 const SAVED_CART_KEY = "sneakershub.cart.v1";
 
@@ -1243,11 +1267,20 @@ function App() {
                     <strong>{formatPrice(cart.reduce((total, item) => total + item.price * item.quantity, 0))}</strong>
                   </div>
                   <p>Outside Naivasha, we'll confirm your delivery fee before payment.</p>
-                  <button className="primary-button cart-checkout" onClick={() => {
+                  <a
+                    className="primary-button cart-checkout cart-whatsapp"
+                    href={`https://wa.me/${WHATSAPP_NUMBER}?text=${encodeURIComponent(buildWhatsAppOrderMessage(cart))}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    <MessageCircle size={18} />
+                    Order via WhatsApp
+                  </a>
+                  <button className="primary-button cart-checkout cart-checkout-secondary" onClick={() => {
                     setCartOpen(false);
                     setCheckoutOpen(true);
                     setOrderPlaced(false);
-                  }}>Continue to checkout</button>
+                  }}>Continue to website checkout</button>
                 </div>
               </>
             )}

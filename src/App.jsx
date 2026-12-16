@@ -22,6 +22,28 @@ const fallbackProducts = [];
 const formatPrice = (price) =>
   `KSh ${price.toLocaleString("en-KE")}`;
 
+const SAVED_CART_KEY = "sneakershub.cart.v1";
+
+function readSavedCart() {
+  try {
+    const saved = JSON.parse(window.localStorage.getItem(SAVED_CART_KEY) || "[]");
+    if (!Array.isArray(saved)) return [];
+
+    return saved.filter((item) =>
+      item &&
+      (typeof item.id === "string" || typeof item.id === "number") &&
+      typeof item.name === "string" &&
+      typeof item.price === "number" &&
+      Number.isFinite(item.price) &&
+      typeof item.size === "string" &&
+      Number.isInteger(item.quantity) &&
+      item.quantity > 0
+    );
+  } catch {
+    return [];
+  }
+}
+
 const SAVED_TRACKING_ORDERS_KEY = "sneakershub.saved-tracking-orders.v1";
 
 function readSavedTrackingOrders() {
@@ -366,7 +388,15 @@ function App() {
   const [selectedGalleryImage, setSelectedGalleryImage] = useState(0);
   const [selectedSize, setSelectedSize] = useState("");
   const [selectedQuantity, setSelectedQuantity] = useState(1);
-  const [cart, setCart] = useState([]);
+  const [cart, setCart] = useState(readSavedCart);
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(SAVED_CART_KEY, JSON.stringify(cart));
+    } catch (error) {
+      console.error("Could not save shopping cart:", error);
+    }
+  }, [cart]);
+
   const [wishlist, setWishlist] = useState([]);
   const [cartOpen, setCartOpen] = useState(false);
   const [checkoutOpen, setCheckoutOpen] = useState(false);
@@ -1283,7 +1313,7 @@ function App() {
                         <input type="radio" name="payment" value="mpesa" defaultChecked id="mpesa" />
                         <label htmlFor="mpesa"><strong>M-Pesa</strong><span>Mobile money payment</span></label>
                       </div>
-                      <p className="demo-payment-note">Demo only. No M-Pesa payment request will be sent.</p>
+                      <p className="demo-payment-note"><strong>Manual M-Pesa payment:</strong> After placing your order, you can track your order and find the M-Pesa payment details in the cart under Track Orders. Follow the payment instructions there and submit your M-Pesa transaction code for confirmation.</p>
                     </section>
 
                     <section className="security-verification">

@@ -861,7 +861,7 @@ function App() {
 
                 <div className="product-delivery-note">
                   <Truck size={18} />
-                  <span>Delivery available across Kenya. Charges confirmed at checkout.</span>
+                  <span>Free delivery within Naivasha. Outside Naivasha, delivery charges depend on your location.</span>
                 </div>
 
                 <button
@@ -938,7 +938,7 @@ function App() {
         </section>
 
         <section className="benefits">
-          <div><Truck size={21} /><span>Delivery across Kenya</span></div>
+          <div><Truck size={21} /><span>Free delivery within Naivasha</span></div>
           <div><ShieldCheck size={21} /><span>Secure shopping</span></div>
           <div><RefreshCw size={21} /><span>Customer support</span></div>
         </section>
@@ -1242,7 +1242,7 @@ function App() {
                     <span>Subtotal</span>
                     <strong>{formatPrice(cart.reduce((total, item) => total + item.price * item.quantity, 0))}</strong>
                   </div>
-                  <p>Delivery charges are calculated at checkout.</p>
+                  <p>Outside Naivasha, we'll confirm your delivery fee before payment.</p>
                   <button className="primary-button cart-checkout" onClick={() => {
                     setCartOpen(false);
                     setCheckoutOpen(true);
@@ -1346,7 +1346,7 @@ function App() {
                       <span>Subtotal</span>
                       <strong>{formatPrice(cart.reduce((total, item) => total + item.price * item.quantity, 0))}</strong>
                     </div>
-                    <p>Delivery fee will be confirmed before a real order is paid.</p>
+                    <p>Free delivery within Naivasha. Outside Naivasha, we'll confirm the delivery fee based on your location before payment.</p>
                   </aside>
                 </div>
               </>

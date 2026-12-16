@@ -42,7 +42,15 @@ function buildWhatsAppOrderMessage(cart) {
     "",
     `Subtotal: ${formatPrice(subtotal)}`,
     "",
-    "Please confirm availability and the delivery fee (if applicable) before I pay."
+    "MY DELIVERY DETAILS",
+    "Full name:",
+    "Phone number:",
+    "County:",
+    "Town:",
+    "Delivery address:",
+    "Delivery instructions (optional):",
+    "",
+    "Please confirm product availability and the delivery fee (if applicable) before I pay."
   ].join("\n");
 }
 

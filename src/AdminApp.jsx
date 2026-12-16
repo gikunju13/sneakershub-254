@@ -38,6 +38,52 @@ const WHATSAPP_ORDER_IDEMPOTENCY_STORAGE_KEY =
   "sneakershub.admin.whatsapp-order.idempotency.v1";
 const WHATSAPP_ORDER_PENDING_STORAGE_KEY =
   "sneakershub.admin.whatsapp-order.pending.v1";
+const WHATSAPP_TRACKING_LINKS_STORAGE_KEY =
+  "sneakershub.admin.whatsapp-tracking-links.v1";
+
+function getSavedWhatsAppTrackingLinks() {
+  try {
+    const saved = JSON.parse(
+      window.localStorage.getItem(WHATSAPP_TRACKING_LINKS_STORAGE_KEY) || "{}"
+    );
+
+    if (!saved || typeof saved !== "object" || Array.isArray(saved)) {
+      return {};
+    }
+
+    return Object.fromEntries(
+      Object.entries(saved).filter(([, trackingPath]) =>
+        typeof trackingPath === "string" &&
+        /^\/#\/track\/[A-Za-z0-9_-]{43}$/.test(trackingPath)
+      )
+    );
+  } catch {
+    return {};
+  }
+}
+
+function saveWhatsAppTrackingLink(orderId, trackingPath) {
+  if (
+    orderId === null ||
+    orderId === undefined ||
+    typeof trackingPath !== "string" ||
+    !/^\/#\/track\/[A-Za-z0-9_-]{43}$/.test(trackingPath)
+  ) {
+    return null;
+  }
+
+  try {
+    const saved = getSavedWhatsAppTrackingLinks();
+    saved[String(orderId)] = trackingPath;
+    window.localStorage.setItem(
+      WHATSAPP_TRACKING_LINKS_STORAGE_KEY,
+      JSON.stringify(saved)
+    );
+    return saved;
+  } catch {
+    return null;
+  }
+}
 
 function getWhatsAppOrderIdempotencyToken() {
   try {
@@ -156,6 +202,9 @@ function AdminDashboard({ session, onSignOut }) {
   const [whatsAppSubmitting, setWhatsAppSubmitting] = useState(false);
   const [whatsAppOrderError, setWhatsAppOrderError] = useState("");
   const [whatsAppOrderResult, setWhatsAppOrderResult] = useState(null);
+  const [whatsAppTrackingLinks, setWhatsAppTrackingLinks] = useState(
+    () => getSavedWhatsAppTrackingLinks()
+  );
   const [whatsAppOrderResultCheckedAt, setWhatsAppOrderResultCheckedAt] = useState(null);
   const [whatsAppPendingAttempt, setWhatsAppPendingAttempt] = useState(whatsAppDraft);
   const [selectedOrder, setSelectedOrder] = useState(null);
@@ -351,6 +400,22 @@ function AdminDashboard({ session, onSignOut }) {
         ...result,
         reservation_checked_at: Date.now(),
       });
+
+      const savedTrackingLinks = saveWhatsAppTrackingLink(
+        result.order.order_id,
+        result.tracking_path
+      );
+
+      if (savedTrackingLinks) {
+        setWhatsAppTrackingLinks(savedTrackingLinks);
+      } else {
+        notify({
+          type: "error",
+          title: "Tracking link not saved",
+          message: "The order was created, but this browser could not save its tracking link. Copy it from the creation confirmation now.",
+        });
+      }
+
       setWhatsAppOrderResultCheckedAt(Date.now());
       setWhatsAppPendingAttempt(null);
 
@@ -2174,6 +2239,46 @@ function AdminDashboard({ session, onSignOut }) {
                 <X size={21} />
               </button>
             </div>
+
+            {whatsAppTrackingLinks[String(selectedOrder.id)] && (
+              <div className="admin-order-detail-section">
+                <h3>Customer tracking link</h3>
+                <a
+                  href={`${window.location.origin}${whatsAppTrackingLinks[String(selectedOrder.id)]}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="admin-whatsapp-tracking-link"
+                >
+                  {`${window.location.origin}${whatsAppTrackingLinks[String(selectedOrder.id)]}`}
+                </a>
+                <div className="admin-order-actions">
+                  <button
+                    type="button"
+                    className="admin-primary-button"
+                    onClick={async () => {
+                      try {
+                        await navigator.clipboard.writeText(
+                          `${window.location.origin}${whatsAppTrackingLinks[String(selectedOrder.id)]}`
+                        );
+                        notify({
+                          type: "success",
+                          title: "Tracking link copied",
+                          message: "You can now share the original tracking link with the customer.",
+                        });
+                      } catch {
+                        notify({
+                          type: "error",
+                          title: "Could not copy link",
+                          message: "Open the tracking link above and copy it from the address bar.",
+                        });
+                      }
+                    }}
+                  >
+                    Copy tracking link
+                  </button>
+                </div>
+              </div>
+            )}
 
             <div className="admin-order-detail-section">
               <h3>Customer</h3>

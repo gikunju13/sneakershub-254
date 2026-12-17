@@ -7,6 +7,7 @@ import {
   Search,
   ShoppingBag,
   Menu,
+  X,
   ArrowRight,
   ArrowUpRight,
   Truck,
@@ -440,6 +441,64 @@ function App() {
   const turnstileContainerRef = useRef(null);
   const turnstileWidgetIdRef = useRef(null);
   const [searchTerm, setSearchTerm] = useState("");
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const searchInputRef = useRef(null);
+  const mobileNavRef = useRef(null);
+  const searchFocusPendingRef = useRef(false);
+
+  useEffect(() => {
+    if (!mobileMenuOpen) return undefined;
+
+    const handlePointerDown = (event) => {
+      if (
+        mobileNavRef.current &&
+        !mobileNavRef.current.contains(event.target)
+      ) {
+        setMobileMenuOpen(false);
+      }
+    };
+
+    const handleKeyDown = (event) => {
+      if (event.key === "Escape") setMobileMenuOpen(false);
+    };
+
+    document.addEventListener("pointerdown", handlePointerDown);
+    window.addEventListener("keydown", handleKeyDown);
+
+    return () => {
+      document.removeEventListener("pointerdown", handlePointerDown);
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [mobileMenuOpen]);
+
+  useEffect(() => {
+    if (productRouteId || !searchFocusPendingRef.current) return;
+
+    searchFocusPendingRef.current = false;
+    window.requestAnimationFrame(() => {
+      searchInputRef.current?.scrollIntoView({
+        behavior: "smooth",
+        block: "center",
+      });
+      searchInputRef.current?.focus({ preventScroll: true });
+    });
+  }, [productRouteId]);
+
+  const focusProductSearch = () => {
+    setMobileMenuOpen(false);
+
+    if (productRouteId) {
+      searchFocusPendingRef.current = true;
+      closeProduct();
+      return;
+    }
+
+    searchInputRef.current?.scrollIntoView({
+      behavior: "smooth",
+      block: "center",
+    });
+    searchInputRef.current?.focus({ preventScroll: true });
+  };
   const [selectedCategory, setSelectedCategory] = useState("all");
   const [priceRange, setPriceRange] = useState("all");
 
@@ -755,22 +814,60 @@ function App() {
         <p>FRESH STEPS. EVERY DAY. &nbsp; | &nbsp; WELCOME TO SNEAKERSHUB 254</p>
       </div>
 
-      <header className="navbar">
-        <a href="#" className="brand">
+      <header className="navbar" ref={mobileNavRef}>
+        <a
+          href="#home"
+          className="brand"
+          onClick={(event) => {
+            setMobileMenuOpen(false);
+            if (productRouteId) {
+              event.preventDefault();
+              closeProduct();
+            }
+          }}
+        >
           sneakers<span>Hub</span><small>254</small>
         </a>
 
-        <nav className="nav-links">
-          <a href="#home">Home</a>
-          <a href="#shop">Shop all</a>
-          <a href="#categories">Collections</a>
-          <a href="#about">About us</a>
+        <nav
+          id="storefront-navigation"
+          className={`nav-links ${mobileMenuOpen ? "nav-links-open" : ""}`}
+          aria-label="Main navigation"
+        >
+          <a href="#home" onClick={() => setMobileMenuOpen(false)}>Home</a>
+          <a href="#shop" onClick={() => setMobileMenuOpen(false)}>Shop all</a>
+          <a href="#categories" onClick={() => setMobileMenuOpen(false)}>Collections</a>
+          <a href="#about" onClick={() => setMobileMenuOpen(false)}>About us</a>
         </nav>
 
         <div className="nav-actions">
-          <button aria-label="Search"><Search size={20} /></button>
-          <button aria-label={`Shopping bag (${cart.length} items)`} onClick={() => setCartOpen(true)}><ShoppingBag size={20} /><span className="cart-count">{cart.reduce((total, item) => total + item.quantity, 0)}</span></button>
-          <button className="mobile-menu" aria-label="Menu"><Menu size={22} /></button>
+          <button
+            type="button"
+            aria-label="Search products"
+            onClick={focusProductSearch}
+          >
+            <Search size={20} />
+          </button>
+          <button
+            type="button"
+            aria-label={`Shopping bag (${cart.length} items)`}
+            onClick={() => setCartOpen(true)}
+          >
+            <ShoppingBag size={20} />
+            <span className="cart-count">
+              {cart.reduce((total, item) => total + item.quantity, 0)}
+            </span>
+          </button>
+          <button
+            type="button"
+            className="mobile-menu"
+            aria-label={mobileMenuOpen ? "Close menu" : "Open menu"}
+            aria-expanded={mobileMenuOpen}
+            aria-controls="storefront-navigation"
+            onClick={() => setMobileMenuOpen((open) => !open)}
+          >
+            {mobileMenuOpen ? <X size={22} /> : <Menu size={22} />}
+          </button>
         </div>
       </header>
 
@@ -991,6 +1088,7 @@ function App() {
             <div className="search-field">
               <Search size={18} />
               <input
+                ref={searchInputRef}
                 type="search"
                 placeholder="Search sneakers..."
                 value={searchTerm}

@@ -227,6 +227,17 @@ function AdminDashboard({ session, onSignOut }) {
   const [productImages, setProductImages] = useState([]);
   const [primaryImageIndex, setPrimaryImageIndex] = useState(0);
   const [mobileMenu, setMobileMenu] = useState(false);
+
+  useEffect(() => {
+    if (!mobileMenu) return undefined;
+
+    const handleKeyDown = (event) => {
+      if (event.key === "Escape") setMobileMenu(false);
+    };
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [mobileMenu]);
   const [search, setSearch] = useState("");
   const [productQuickFilter, setProductQuickFilter] = useState("all");
   const [orderQuickFilter, setOrderQuickFilter] = useState("all");
@@ -1276,10 +1287,15 @@ function AdminDashboard({ session, onSignOut }) {
         />
       )}
 
-      <aside className={`admin-sidebar ${mobileMenu ? "admin-sidebar-open" : ""}`}>
+      <aside id="admin-sidebar" className={`admin-sidebar ${mobileMenu ? "admin-sidebar-open" : ""}`}>
         <div className="admin-brand">
           <span>sneakers<span>Hub</span><small>254</small></span>
-          <button className="admin-mobile-close" onClick={() => setMobileMenu(false)}>
+          <button
+            type="button"
+            className="admin-mobile-close"
+            aria-label="Close navigation menu"
+            onClick={() => setMobileMenu(false)}
+          >
             <X size={20} />
           </button>
         </div>
@@ -1325,8 +1341,15 @@ function AdminDashboard({ session, onSignOut }) {
 
       <main className="admin-main">
         <header className="admin-topbar">
-          <button className="admin-menu-button" onClick={() => setMobileMenu(true)}>
-            <Menu size={22} />
+          <button
+            type="button"
+            className="admin-menu-button"
+            aria-label={mobileMenu ? "Close navigation menu" : "Open navigation menu"}
+            aria-expanded={mobileMenu}
+            aria-controls="admin-sidebar"
+            onClick={() => setMobileMenu((open) => !open)}
+          >
+            {mobileMenu ? <X size={22} /> : <Menu size={22} />}
           </button>
           <div className="admin-breadcrumb">Store / <strong>{activePage}</strong></div>
           <div className="admin-top-actions">

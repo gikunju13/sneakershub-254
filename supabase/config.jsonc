@@ -513,6 +513,12 @@
       "verify_jwt": true,
       "import_map": "./functions/create-whatsapp-order/deno.json",
       "entrypoint": "./functions/create-whatsapp-order/index.ts"
+    },
+    "record-whatsapp-payment": {
+      "enabled": true,
+      "verify_jwt": true,
+      "import_map": "./functions/record-whatsapp-payment/deno.json",
+      "entrypoint": "./functions/record-whatsapp-payment/index.ts"
     }
   }
 }

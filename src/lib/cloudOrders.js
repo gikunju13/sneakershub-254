@@ -178,3 +178,46 @@ export async function createWhatsAppCloudOrder(accessToken, payload) {
 
   return result;
 }
+
+export async function recordWhatsAppCloudPayment(accessToken, payload) {
+  if (!accessToken) {
+    throw new Error("Your admin session has expired. Please sign in again.");
+  }
+
+  const supabaseUrl = import.meta.env.VITE_SUPABASE_URL;
+  const publishableKey = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
+
+  if (!supabaseUrl || !publishableKey) {
+    throw new Error("Supabase configuration is missing.");
+  }
+
+  const response = await fetch(
+    `${supabaseUrl}/functions/v1/record-whatsapp-payment`,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        apikey: publishableKey,
+        Authorization: `Bearer ${accessToken}`,
+      },
+      body: JSON.stringify(payload),
+    }
+  );
+
+  const result = await response.json().catch(() => null);
+
+  if (!response.ok) {
+    const error = new Error(
+      result?.error || "The WhatsApp payment could not be recorded."
+    );
+    error.code = result?.code || "WHATSAPP_PAYMENT_RECORD_FAILED";
+    error.status = response.status;
+    throw error;
+  }
+
+  if (!result?.success || !result?.payment) {
+    throw new Error("The server returned an incomplete payment response.");
+  }
+
+  return result;
+}

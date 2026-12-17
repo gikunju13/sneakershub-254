@@ -8,6 +8,7 @@ import {
   rejectCloudManualMpesaPayment,
   dispatchCloudOrder,
   createWhatsAppCloudOrder,
+  recordWhatsAppCloudPayment,
 } from "./lib/cloudOrders";
 import { supabase } from "./lib/supabase";
 import {
@@ -213,6 +214,11 @@ function AdminDashboard({ session, onSignOut }) {
   const [deliveryFeeSaving, setDeliveryFeeSaving] = useState(false);
   const [deliveryFeeError, setDeliveryFeeError] = useState("");
   const [paymentActionId, setPaymentActionId] = useState(null);
+  const [whatsAppPaymentReference, setWhatsAppPaymentReference] = useState("");
+  const [whatsAppPaymentPhone, setWhatsAppPaymentPhone] = useState("");
+  const [whatsAppPaymentAmount, setWhatsAppPaymentAmount] = useState("");
+  const [whatsAppPaymentRecording, setWhatsAppPaymentRecording] = useState(false);
+  const [whatsAppPaymentError, setWhatsAppPaymentError] = useState("");
   const [dispatchingOrderId, setDispatchingOrderId] = useState(null);
   const [productSaving, setProductSaving] = useState(false);
   const [activePage, setActivePage] = useState("Overview");
@@ -472,6 +478,12 @@ function AdminDashboard({ session, onSignOut }) {
       order.delivery_fee === null ? "" : String(order.delivery_fee)
     );
     setDeliveryFeeError("");
+    setWhatsAppPaymentReference("");
+    setWhatsAppPaymentPhone("");
+    setWhatsAppPaymentAmount(
+      order.total === null ? "" : String(order.total)
+    );
+    setWhatsAppPaymentError("");
   }
 
   async function refreshOrders() {
@@ -560,6 +572,91 @@ function AdminDashboard({ session, onSignOut }) {
       );
     } finally {
       setDeliveryFeeSaving(false);
+    }
+  }
+
+  async function recordWhatsAppPayment() {
+    if (!selectedOrder || whatsAppPaymentRecording) return;
+
+    const reference = whatsAppPaymentReference.trim().toUpperCase();
+    const phone = whatsAppPaymentPhone.trim();
+    const amount = Number(whatsAppPaymentAmount);
+
+    if (!/^[A-Z0-9]{6,20}$/.test(reference)) {
+      setWhatsAppPaymentError(
+        "Enter a valid M-Pesa reference containing 6–20 letters or numbers."
+      );
+      return;
+    }
+
+    if (phone && !/^(?:\+?254|0)?[17][0-9]{8}$/.test(phone)) {
+      setWhatsAppPaymentError(
+        "Enter a valid Kenyan phone number, or leave the phone field blank."
+      );
+      return;
+    }
+
+    if (
+      !Number.isFinite(amount) ||
+      amount <= 0 ||
+      Math.round(amount * 100) !== amount * 100 ||
+      selectedOrder.total === null ||
+      amount !== Number(selectedOrder.total)
+    ) {
+      setWhatsAppPaymentError(
+        "Enter the exact confirmed order total. Partial payments are not supported."
+      );
+      return;
+    }
+
+    if (!session?.access_token) {
+      setWhatsAppPaymentError(
+        "Your admin session has expired. Sign in again before recording payment."
+      );
+      return;
+    }
+
+    setWhatsAppPaymentRecording(true);
+    setWhatsAppPaymentError("");
+
+    try {
+      await recordWhatsAppCloudPayment(session.access_token, {
+        order_id: selectedOrder.id,
+        provider_reference: reference,
+        phone_number: phone || null,
+        amount,
+      });
+
+      const latestOrders = await getCloudOrders();
+      setOrders(latestOrders);
+
+      const updatedOrder = latestOrders.find(
+        (order) => order.id === selectedOrder.id
+      );
+
+      if (updatedOrder) setSelectedOrder(updatedOrder);
+
+      setWhatsAppPaymentReference("");
+      setWhatsAppPaymentPhone("");
+      setWhatsAppPaymentAmount(
+        updatedOrder?.total === null || updatedOrder?.total === undefined
+          ? ""
+          : String(updatedOrder.total)
+      );
+
+      notify({
+        type: "success",
+        title: "Payment recorded for review",
+        message: `The M-Pesa claim for order ${selectedOrder.order_number} is pending review. It has not been verified or marked paid.`,
+      });
+    } catch (error) {
+      console.error("Could not record WhatsApp M-Pesa payment:", error);
+      setWhatsAppPaymentError(
+        error?.message ||
+          "The payment could not be recorded. Refresh the order and check its current status before trying again."
+      );
+    } finally {
+      setWhatsAppPaymentRecording(false);
     }
   }
 
@@ -2393,6 +2490,98 @@ function AdminDashboard({ session, onSignOut }) {
 
             <div className="admin-order-detail-section admin-payment-review">
               <h3>M-Pesa payment review</h3>
+
+              {selectedOrder.source === "whatsapp" &&
+              ["pending_confirmation", "awaiting_payment"].includes(selectedOrder.status) &&
+              ["unpaid", "failed"].includes(selectedOrder.payment_status) &&
+              selectedOrder.delivery_fee !== null &&
+              selectedOrder.total !== null &&
+              selectedOrder.reservation_status === "reserved" &&
+              selectedOrder.reservation_expires_at &&
+              !selectedOrder.payments?.some(
+                (payment) =>
+                  payment.payment_method === "manual" &&
+                  payment.status === "pending"
+              ) ? (
+                <form
+                  className="admin-payment-record-form"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    recordWhatsAppPayment();
+                  }}
+                >
+                  <h4>Record WhatsApp M-Pesa payment</h4>
+                  <p className="admin-order-detail-muted">
+                    Record a full payment claim after the customer pays directly.
+                    This creates a pending review entry only. It does not verify
+                    payment or authorize dispatch.
+                  </p>
+
+                  <label>
+                    M-Pesa transaction reference
+                    <input
+                      type="text"
+                      value={whatsAppPaymentReference}
+                      onChange={(event) =>
+                        setWhatsAppPaymentReference(event.target.value.toUpperCase())
+                      }
+                      maxLength={20}
+                      required
+                      autoComplete="off"
+                      placeholder="e.g. QWE123ABC4"
+                    />
+                  </label>
+
+                  <label>
+                    Payer phone number (optional)
+                    <input
+                      type="tel"
+                      value={whatsAppPaymentPhone}
+                      onChange={(event) =>
+                        setWhatsAppPaymentPhone(event.target.value)
+                      }
+                      maxLength={20}
+                      autoComplete="tel"
+                      placeholder="e.g. 07XXXXXXXX"
+                    />
+                  </label>
+
+                  <label>
+                    Confirmed full order amount (KSh)
+                    <input
+                      type="number"
+                      value={whatsAppPaymentAmount}
+                      onChange={(event) =>
+                        setWhatsAppPaymentAmount(event.target.value)
+                      }
+                      min="0.01"
+                      step="0.01"
+                      required
+                    />
+                  </label>
+
+                  <p className="admin-order-detail-muted">
+                    Confirmed total: <strong>{money(selectedOrder.total)}</strong>.
+                    Partial payments are not supported.
+                  </p>
+
+                  {whatsAppPaymentError && (
+                    <p className="admin-payment-form-error" role="alert">
+                      {whatsAppPaymentError}
+                    </p>
+                  )}
+
+                  <button
+                    type="submit"
+                    className="admin-payment-verify"
+                    disabled={whatsAppPaymentRecording}
+                  >
+                    {whatsAppPaymentRecording
+                      ? "Recording payment..."
+                      : "Record payment for review"}
+                  </button>
+                </form>
+              ) : null}
 
               {selectedOrder.payments?.filter(
                 (payment) => payment.payment_method === "manual"

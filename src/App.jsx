@@ -50,7 +50,7 @@ function buildWhatsAppOrderMessage(cart) {
     "Delivery address:",
     "Delivery instructions (optional):",
     "",
-    "Please confirm product availability and the delivery fee (if applicable) before I pay."
+    "Please check product availability and confirm the full amount, including any applicable delivery charges. I will make payment once you have confirmed the details."
   ].join("\n");
 }
 

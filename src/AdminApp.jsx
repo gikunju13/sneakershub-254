@@ -7,6 +7,8 @@ import {
   verifyCloudManualMpesaPayment,
   rejectCloudManualMpesaPayment,
   dispatchCloudOrder,
+  saveCloudOrderDeliveryArrangement,
+  markCloudOrderDelivered,
   createWhatsAppCloudOrder,
   recordWhatsAppCloudPayment,
 } from "./lib/cloudOrders";
@@ -220,6 +222,14 @@ function AdminDashboard({ session, onSignOut }) {
   const [whatsAppPaymentRecording, setWhatsAppPaymentRecording] = useState(false);
   const [whatsAppPaymentError, setWhatsAppPaymentError] = useState("");
   const [dispatchingOrderId, setDispatchingOrderId] = useState(null);
+  const [deliveryMethodInput, setDeliveryMethodInput] = useState("rider_delivery");
+  const [deliveryLocationInput, setDeliveryLocationInput] = useState("");
+  const [deliveryContactNameInput, setDeliveryContactNameInput] = useState("");
+  const [deliveryContactPhoneInput, setDeliveryContactPhoneInput] = useState("");
+  const [deliveryArrangementNotesInput, setDeliveryArrangementNotesInput] = useState("");
+  const [deliveryArrangementSaving, setDeliveryArrangementSaving] = useState(false);
+  const [deliveryArrangementError, setDeliveryArrangementError] = useState("");
+  const [markingDelivered, setMarkingDelivered] = useState(false);
   const [productSaving, setProductSaving] = useState(false);
   const [activePage, setActivePage] = useState("Overview");
   const [showForm, setShowForm] = useState(false);
@@ -489,6 +499,12 @@ function AdminDashboard({ session, onSignOut }) {
       order.delivery_fee === null ? "" : String(order.delivery_fee)
     );
     setDeliveryFeeError("");
+    setDeliveryMethodInput(order.delivery_method || "rider_delivery");
+    setDeliveryLocationInput(order.delivery_location || "");
+    setDeliveryContactNameInput(order.delivery_contact_name || "");
+    setDeliveryContactPhoneInput(order.delivery_contact_phone || "");
+    setDeliveryArrangementNotesInput(order.delivery_arrangement_notes || "");
+    setDeliveryArrangementError("");
     setWhatsAppPaymentReference("");
     setWhatsAppPaymentPhone("");
     setWhatsAppPaymentAmount(
@@ -813,6 +829,163 @@ function AdminDashboard({ session, onSignOut }) {
       });
     } finally {
       setDispatchingOrderId(null);
+    }
+  }
+
+  async function saveDeliveryArrangement(event) {
+    event.preventDefault();
+
+    if (!selectedOrder || deliveryArrangementSaving) return;
+
+    const location = deliveryLocationInput.trim();
+
+    if (!["customer_pickup", "meeting_point", "rider_delivery"].includes(deliveryMethodInput)) {
+      setDeliveryArrangementError("Choose a valid delivery method.");
+      return;
+    }
+
+    if (!location) {
+      setDeliveryArrangementError("Enter the agreed pickup or delivery location.");
+      return;
+    }
+
+    if (location.length > 500 || deliveryContactNameInput.trim().length > 120 ||
+        deliveryContactPhoneInput.trim().length > 40 ||
+        deliveryArrangementNotesInput.trim().length > 1000) {
+      setDeliveryArrangementError("One or more fields exceed their allowed length.");
+      return;
+    }
+
+    const orderId = selectedOrder.id;
+    const orderNumber = selectedOrder.order_number;
+    const arrangement = {
+      delivery_method: deliveryMethodInput,
+      delivery_location: location,
+      delivery_contact_name: deliveryContactNameInput.trim(),
+      delivery_contact_phone: deliveryContactPhoneInput.trim(),
+      delivery_arrangement_notes: deliveryArrangementNotesInput.trim(),
+    };
+
+    setDeliveryArrangementSaving(true);
+    setDeliveryArrangementError("");
+
+    try {
+      await saveCloudOrderDeliveryArrangement(orderId, arrangement);
+    } catch (error) {
+      console.error("Could not save delivery arrangement:", error);
+      setDeliveryArrangementError(
+        error?.message || "The delivery arrangement could not be saved. Refresh the order and try again."
+      );
+      setDeliveryArrangementSaving(false);
+      return;
+    }
+
+    setSelectedOrder((current) =>
+      current?.id === orderId ? { ...current, ...arrangement } : current
+    );
+    setOrders((current) =>
+      current.map((order) =>
+        order.id === orderId ? { ...order, ...arrangement } : order
+      )
+    );
+
+    setDeliveryMethodInput(arrangement.delivery_method);
+    setDeliveryLocationInput(arrangement.delivery_location);
+    setDeliveryContactNameInput(arrangement.delivery_contact_name);
+    setDeliveryContactPhoneInput(arrangement.delivery_contact_phone);
+    setDeliveryArrangementNotesInput(arrangement.delivery_arrangement_notes);
+
+    notify({
+      type: "success",
+      title: "Delivery arrangement saved",
+      message: `The delivery arrangement for order ${orderNumber} has been saved.`,
+    });
+
+    try {
+      const latestOrders = await getCloudOrders();
+      setOrders(latestOrders);
+
+      const updatedOrder = latestOrders.find((order) => order.id === orderId);
+      if (updatedOrder) setSelectedOrder(updatedOrder);
+    } catch (refreshError) {
+      console.error("Arrangement saved, but order refresh failed:", refreshError);
+      notify({
+        type: "warning",
+        title: "Arrangement saved, refresh unavailable",
+        message: "The arrangement was saved. The order list could not refresh. Reload it later to verify the latest details.",
+      });
+    } finally {
+      setDeliveryArrangementSaving(false);
+    }
+  }
+
+  async function confirmOrderDelivered() {
+    if (
+      !selectedOrder ||
+      markingDelivered ||
+      selectedOrder.status !== "shipped" ||
+      !selectedOrder.delivery_method ||
+      !selectedOrder.delivery_location
+    ) return;
+
+    const confirmed = await confirmAction({
+      title: "Confirm customer received the order?",
+      message: `Only continue if you have independently confirmed that the customer received order ${selectedOrder.order_number}. This changes its status to delivered. It does not change stock or payment.`,
+      confirmLabel: "Mark as delivered",
+      cancelLabel: "Go back",
+      danger: false,
+    });
+
+    if (!confirmed) return;
+
+    const orderId = selectedOrder.id;
+    const orderNumber = selectedOrder.order_number;
+    setMarkingDelivered(true);
+
+    try {
+      await markCloudOrderDelivered(orderId);
+    } catch (error) {
+      console.error("Could not mark order as delivered:", error);
+      notify({
+        type: "error",
+        title: "Delivery status was not updated",
+        message: error?.message || "Could not confirm delivery. Refresh the order and check its current status.",
+        duration: 0,
+      });
+      setMarkingDelivered(false);
+      return;
+    }
+
+    setSelectedOrder((current) =>
+      current?.id === orderId ? { ...current, status: "delivered" } : current
+    );
+    setOrders((current) =>
+      current.map((order) =>
+        order.id === orderId ? { ...order, status: "delivered" } : order
+      )
+    );
+
+    notify({
+      type: "success",
+      title: "Order marked as delivered",
+      message: `Order ${orderNumber} is now marked as delivered.`,
+    });
+
+    try {
+      const latestOrders = await getCloudOrders();
+      setOrders(latestOrders);
+
+      const updatedOrder = latestOrders.find((order) => order.id === orderId);
+      if (updatedOrder) setSelectedOrder(updatedOrder);
+    } catch (refreshError) {
+      console.error("Delivery confirmed, but order refresh failed:", refreshError);
+      notify({
+        type: "warning",
+        title: "Delivery confirmed, refresh unavailable",
+        message: "The order was marked as delivered. The order list could not refresh. Reload it later to verify the latest details.",
+      });
+    } finally {
+      setMarkingDelivered(false);
     }
   }
 
@@ -1202,7 +1375,7 @@ function AdminDashboard({ session, onSignOut }) {
   ).length;
 
   const activeOrders = orders.filter(
-    (order) => !["cancelled", "completed"].includes(order.status)
+    (order) => !["cancelled", "completed", "delivered"].includes(order.status)
   );
 
   const awaitingDeliveryFee = activeOrders.filter(
@@ -1406,7 +1579,7 @@ function AdminDashboard({ session, onSignOut }) {
                   <span>Active orders</span>
                   <Wallet size={20} />
                   <strong>{activeOrders.length}</strong>
-                  <small>Not cancelled or completed</small>
+                  <small>Awaiting fulfilment or delivery</small>
                 </button>
                 <button type="button" className="admin-stat-card" onClick={() => openDashboardFilter("Orders", "delivery-fee")}>
                   <span>Delivery fee pending</span>
@@ -1673,7 +1846,7 @@ function AdminDashboard({ session, onSignOut }) {
                     ),
                   ].join(" ").toLowerCase();
 
-                  const isActive = !["cancelled", "completed"].includes(order.status);
+                  const isActive = !["cancelled", "completed", "delivered"].includes(order.status);
                   const matchesSource =
                     orderSourceFilter === "all" ||
                     order.source === orderSourceFilter;
@@ -2688,7 +2861,7 @@ function AdminDashboard({ session, onSignOut }) {
                     </p>
                   )}
                   <p className="admin-order-detail-muted">
-                    Stock has been deducted and the reservation consumed. Update delivery status separately when the customer receives the order.
+                    Stock has been deducted and the reservation consumed. Delivery status is managed separately below.
                   </p>
                 </>
               ) : (
@@ -2718,6 +2891,145 @@ function AdminDashboard({ session, onSignOut }) {
                     </p>
                   )}
                 </>
+              )}
+
+              {selectedOrder.dispatched_at && (
+                <div className="admin-delivery-arrangement">
+                  <h4>Delivery arrangement</h4>
+
+                  {selectedOrder.status === "delivered" ? (
+                    <p className="admin-order-detail-muted">
+                      Customer receipt confirmed
+                      {selectedOrder.delivered_at
+                        ? ` on ${new Date(selectedOrder.delivered_at).toLocaleString("en-KE", {
+                            dateStyle: "medium",
+                            timeStyle: "short",
+                          })}`
+                        : "."}
+                      {selectedOrder.delivered_by
+                        ? ` by administrator ${selectedOrder.delivered_by.slice(0, 8)}.`
+                        : ""}
+                    </p>
+                  ) : (
+                    <>
+                      <form onSubmit={saveDeliveryArrangement} className="admin-delivery-arrangement-form">
+                        <label htmlFor="admin-delivery-method">Delivery method</label>
+                        <select
+                          id="admin-delivery-method"
+                          value={deliveryMethodInput}
+                          onChange={(event) => setDeliveryMethodInput(event.target.value)}
+                          disabled={deliveryArrangementSaving}
+                        >
+                          <option value="customer_pickup">Customer pickup</option>
+                          <option value="meeting_point">Meeting point</option>
+                          <option value="rider_delivery">Rider delivery</option>
+                        </select>
+
+                        <label htmlFor="admin-delivery-location">Agreed pickup or delivery location</label>
+                        <textarea
+                          id="admin-delivery-location"
+                          value={deliveryLocationInput}
+                          onChange={(event) => setDeliveryLocationInput(event.target.value)}
+                          maxLength={500}
+                          rows={3}
+                          placeholder="Enter the agreed location or destination"
+                          required
+                          disabled={deliveryArrangementSaving}
+                        />
+
+                        <label htmlFor="admin-delivery-contact-name">Handover contact name (optional)</label>
+                        <input
+                          id="admin-delivery-contact-name"
+                          value={deliveryContactNameInput}
+                          onChange={(event) => setDeliveryContactNameInput(event.target.value)}
+                          maxLength={120}
+                          placeholder="Contact person"
+                          disabled={deliveryArrangementSaving}
+                        />
+
+                        <label htmlFor="admin-delivery-contact-phone">Handover contact phone (optional)</label>
+                        <input
+                          id="admin-delivery-contact-phone"
+                          value={deliveryContactPhoneInput}
+                          onChange={(event) => setDeliveryContactPhoneInput(event.target.value)}
+                          maxLength={40}
+                          placeholder="Contact phone number"
+                          disabled={deliveryArrangementSaving}
+                        />
+
+                        <label htmlFor="admin-delivery-notes">Additional arrangement notes (optional)</label>
+                        <textarea
+                          id="admin-delivery-notes"
+                          value={deliveryArrangementNotesInput}
+                          onChange={(event) => setDeliveryArrangementNotesInput(event.target.value)}
+                          maxLength={1000}
+                          rows={3}
+                          placeholder="Any agreed handover details"
+                          disabled={deliveryArrangementSaving}
+                        />
+
+                        {deliveryArrangementError && (
+                          <p className="admin-delivery-error" role="alert">{deliveryArrangementError}</p>
+                        )}
+
+                        <button
+                          type="submit"
+                          className="admin-dispatch-button"
+                          disabled={deliveryArrangementSaving || markingDelivered || !deliveryLocationInput.trim()}
+                        >
+                          {deliveryArrangementSaving
+                            ? "Saving arrangement..."
+                            : selectedOrder.delivery_method
+                              ? "Update delivery arrangement"
+                              : "Save delivery arrangement"}
+                        </button>
+                      </form>
+
+                      {selectedOrder.delivery_method && selectedOrder.delivery_location && (
+                        <div className="admin-delivery-saved">
+                          <p className="admin-order-detail-muted">
+                            Current arrangement: {
+                              selectedOrder.delivery_method === "customer_pickup"
+                                ? "Customer pickup"
+                                : selectedOrder.delivery_method === "meeting_point"
+                                  ? "Meeting point"
+                                  : "Rider delivery"
+                            }
+                          </p>
+                          <p>{selectedOrder.delivery_location}</p>
+                          {selectedOrder.delivery_contact_name && <p>Contact: {selectedOrder.delivery_contact_name}</p>}
+                          {selectedOrder.delivery_contact_phone && <p>Phone: {selectedOrder.delivery_contact_phone}</p>}
+                          {selectedOrder.delivery_arrangement_notes && <p>Notes: {selectedOrder.delivery_arrangement_notes}</p>}
+                          {selectedOrder.delivery_arrangement_updated_at && (
+                            <p className="admin-order-detail-muted">
+                              Last updated {new Date(selectedOrder.delivery_arrangement_updated_at).toLocaleString("en-KE", {
+                                dateStyle: "medium",
+                                timeStyle: "short",
+                              })}
+                            </p>
+                          )}
+                        </div>
+                      )}
+
+                      <button
+                        type="button"
+                        className="admin-delivered-button"
+                        onClick={confirmOrderDelivered}
+                        disabled={
+                          markingDelivered ||
+                          deliveryArrangementSaving ||
+                          !selectedOrder.delivery_method ||
+                          !selectedOrder.delivery_location
+                        }
+                      >
+                        {markingDelivered ? "Updating delivery status..." : "Confirm customer received order"}
+                      </button>
+                      <p className="admin-order-detail-muted">
+                        Save the arrangement first. Only mark delivered after confirming the customer has received the shoes.
+                      </p>
+                    </>
+                  )}
+                </div>
               )}
             </div>
 

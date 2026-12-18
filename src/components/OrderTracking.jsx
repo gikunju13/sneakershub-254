@@ -604,6 +604,95 @@ export default function OrderTracking({ token, onBack }) {
               )}
             </section>
 
+            <section className="tracking-section">
+              <h2>Delivery arrangements</h2>
+
+              {(order.county || order.town || order.delivery_address) && (
+                <div className="tracking-item">
+                  <div>
+                    <strong>Original delivery destination</strong>
+                    <p>
+                      {[order.delivery_address, order.town, order.county]
+                        .filter(Boolean)
+                        .join(", ")}
+                    </p>
+                    {order.delivery_instructions && (
+                      <p>Checkout instructions: {order.delivery_instructions}</p>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {order.delivery_method && order.delivery_location ? (
+                <>
+                  <div className="tracking-item">
+                    <div>
+                      <strong>Agreed delivery method</strong>
+                      <p>
+                        {({
+                          customer_pickup: "Customer pickup",
+                          meeting_point: "Meeting point",
+                          rider_delivery: "Rider delivery",
+                        })[order.delivery_method] || formatStatus(order.delivery_method)}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="tracking-item">
+                    <div>
+                      <strong>Agreed location or destination</strong>
+                      <p>{order.delivery_location}</p>
+                    </div>
+                  </div>
+
+                  {(order.delivery_contact_name || order.delivery_contact_phone) && (
+                    <div className="tracking-item">
+                      <div>
+                        <strong>Handover contact</strong>
+                        {order.delivery_contact_name && (
+                          <p>{order.delivery_contact_name}</p>
+                        )}
+                        {order.delivery_contact_phone && (
+                          <p>{order.delivery_contact_phone}</p>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {order.delivery_arrangement_notes && (
+                    <div className="tracking-item">
+                      <div>
+                        <strong>Additional arrangements</strong>
+                        <p>{order.delivery_arrangement_notes}</p>
+                      </div>
+                    </div>
+                  )}
+
+                  {order.delivery_arrangement_updated_at && (
+                    <p>
+                      Arrangement last updated:{" "}
+                      <strong>
+                        {new Date(order.delivery_arrangement_updated_at).toLocaleString("en-KE")}
+                      </strong>
+                    </p>
+                  )}
+                </>
+              ) : (
+                <p>
+                  The shop has not confirmed your delivery arrangements yet.
+                  Please check back here for the agreed delivery details.
+                </p>
+              )}
+
+              {order.status === "delivered" && order.delivered_at && (
+                <p className="tracking-payment-success">
+                  <strong>Delivery confirmed.</strong> The shop has marked your
+                  order as delivered on{" "}
+                  {new Date(order.delivered_at).toLocaleString("en-KE")}.
+                </p>
+              )}
+            </section>
+
             <p className="tracking-note">
               Your order details refresh automatically every minute while this
               page is open. You can also use the refresh button to check manually.

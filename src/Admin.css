@@ -1743,6 +1743,120 @@
   opacity: .55;
 }
 
+.admin-delivery-arrangement {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 14px;
+  padding: 14px;
+  border: 1px solid #e6e9e3;
+  border-radius: 6px;
+  background: #fafbf9;
+}
+
+.admin-delivery-arrangement h4 {
+  margin: 0;
+  color: #30382e;
+  font-size: 13px;
+}
+
+.admin-delivery-arrangement-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.admin-delivery-arrangement-form label {
+  margin-top: 5px;
+  color: #626a60;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.admin-delivery-arrangement-form input,
+.admin-delivery-arrangement-form select,
+.admin-delivery-arrangement-form textarea {
+  width: 100%;
+  min-width: 0;
+  padding: 10px 11px;
+  border: 1px solid #dfe4dc;
+  border-radius: 4px;
+  background: #fff;
+  color: #30382e;
+  font: inherit;
+  font-size: 12px;
+}
+
+.admin-delivery-arrangement-form textarea {
+  resize: vertical;
+}
+
+.admin-delivery-arrangement-form input:focus,
+.admin-delivery-arrangement-form select:focus,
+.admin-delivery-arrangement-form textarea:focus {
+  outline: 2px solid #82947f;
+  outline-offset: 1px;
+}
+
+.admin-delivery-arrangement-form input:disabled,
+.admin-delivery-arrangement-form select:disabled,
+.admin-delivery-arrangement-form textarea:disabled {
+  opacity: .65;
+}
+
+.admin-delivery-saved {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 12px;
+  border: 1px solid #e4e9e0;
+  border-radius: 4px;
+  background: #fff;
+  overflow-wrap: anywhere;
+}
+
+.admin-delivery-saved p {
+  margin: 0;
+  color: #444c41;
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.admin-delivery-error {
+  margin: 2px 0;
+  color: #a33d35;
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.admin-delivered-button {
+  min-height: 40px;
+  padding: 0 14px;
+  border: 1px solid #526b4e;
+  border-radius: 5px;
+  background: #edf4ea;
+  color: #40583d;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.admin-delivered-button:hover:not(:disabled) {
+  background: #e0ebdc;
+}
+
+.admin-delivered-button:disabled {
+  cursor: wait;
+  opacity: .55;
+}
+
+.admin-delivered-button:focus-visible {
+  outline: 2px solid #71866d;
+  outline-offset: 2px;
+}
+
+
 
 /* Orders by sales channel */
 .admin-order-source-stats {

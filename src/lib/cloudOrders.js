@@ -25,6 +25,15 @@ export async function getCloudOrders() {
       reservation_expires_at,
       dispatched_at,
       dispatched_by,
+      delivery_method,
+      delivery_location,
+      delivery_contact_name,
+      delivery_contact_phone,
+      delivery_arrangement_notes,
+      delivery_arrangement_updated_at,
+      delivery_arrangement_updated_by,
+      delivered_at,
+      delivered_by,
       created_at,
       updated_at
     `)
@@ -129,6 +138,32 @@ export async function rejectCloudManualMpesaPayment(paymentId) {
 
 export async function dispatchCloudOrder(orderId) {
   const { data, error } = await supabase.rpc("dispatch_order", {
+    p_order_id: orderId,
+  });
+
+  if (error) throw error;
+  return data ?? null;
+}
+
+export async function saveCloudOrderDeliveryArrangement(orderId, arrangement) {
+  const { data, error } = await supabase.rpc(
+    "save_order_delivery_arrangement",
+    {
+      p_order_id: orderId,
+      p_delivery_method: arrangement.delivery_method,
+      p_delivery_location: arrangement.delivery_location,
+      p_delivery_contact_name: arrangement.delivery_contact_name,
+      p_delivery_contact_phone: arrangement.delivery_contact_phone,
+      p_delivery_arrangement_notes: arrangement.delivery_arrangement_notes,
+    }
+  );
+
+  if (error) throw error;
+  return data ?? null;
+}
+
+export async function markCloudOrderDelivered(orderId) {
+  const { data, error } = await supabase.rpc("mark_order_delivered", {
     p_order_id: orderId,
   });
 

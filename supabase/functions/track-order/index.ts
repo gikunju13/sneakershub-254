@@ -96,7 +96,7 @@ export default {
         await ctx.supabaseAdmin
           .from("orders")
           .select(
-            "order_number, created_at, status, payment_status, subtotal, delivery_fee, total, reservation_status, reservation_expires_at",
+            "order_number, created_at, status, payment_status, subtotal, delivery_fee, total, reservation_status, reservation_expires_at, county, town, delivery_address, delivery_instructions, delivery_method, delivery_location, delivery_contact_name, delivery_contact_phone, delivery_arrangement_notes, delivery_arrangement_updated_at, delivered_at",
           )
           .eq("id", credential.order_id)
           .maybeSingle();

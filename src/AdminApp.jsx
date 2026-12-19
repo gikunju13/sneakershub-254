@@ -1207,7 +1207,7 @@ function AdminDashboard({ session, onSignOut }) {
     setProductSaving(true);
 
     try {
-      const savedProduct = await saveCloudProduct(
+      const { product: savedProduct, warnings = [] } = await saveCloudProduct(
         productData,
         existingProduct || null
       );
@@ -1222,13 +1222,22 @@ function AdminDashboard({ session, onSignOut }) {
         setProducts((current) => [...current, savedProduct]);
       }
 
-      notify({
-        type: "success",
-        title: editingProductId !== null ? "Product changes saved" : "Draft product created",
-        message: editingProductId !== null
-          ? `${savedProduct.name} was updated successfully. Product details, photos and size stock are saved.`
-          : `${savedProduct.name} was added as a draft. Publish it when it is ready for customers.`,
-      });
+      if (warnings.length > 0) {
+        notify({
+          type: "warning",
+          title: "Product saved with follow-up issues",
+          message: `${savedProduct.name} was saved successfully. ${warnings.join(" ")}`,
+          duration: 0,
+        });
+      } else {
+        notify({
+          type: "success",
+          title: editingProductId !== null ? "Product changes saved" : "Draft product created",
+          message: editingProductId !== null
+            ? `${savedProduct.name} was updated successfully. Product details, photos and size stock are saved.`
+            : `${savedProduct.name} was added as a draft. Publish it when it is ready for customers.`,
+        });
+      }
     } catch (error) {
       console.error("Could not save cloud product:", error);
       const stockMatch = error.message?.match(/stock cannot be lower than reserved stock for size\s+(.+)/i);
@@ -1247,8 +1256,8 @@ function AdminDashboard({ session, onSignOut }) {
       } else {
         notify({
           type: "error",
-          title: "Product could not be saved",
-          message: error.message || "The product could not be saved. Check the details and try again. No changes were saved.",
+          title: error.stage || "Product save failed",
+          message: error.message || "The product save could not be completed. Check your connection and try again.",
           duration: 0,
         });
       }

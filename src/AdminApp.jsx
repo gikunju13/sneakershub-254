@@ -338,6 +338,12 @@ function AdminDashboard({ session, onSignOut }) {
     };
   }, [activePage]);
 
+  async function refreshCloudCatalogue() {
+    const latestProducts = await getCloudProducts();
+    setProducts(latestProducts);
+    return latestProducts;
+  }
+
   async function submitWhatsAppOrder(event) {
     event.preventDefault();
 
@@ -471,6 +477,18 @@ function AdminDashboard({ session, onSignOut }) {
         title: "WhatsApp order created",
         message: `${result.order.order_number} was created and stock was reserved.`,
       });
+
+      try {
+        await refreshCloudCatalogue();
+      } catch (catalogueRefreshError) {
+        console.error("WhatsApp order created, but catalogue refresh failed:", catalogueRefreshError);
+        notify({
+          type: "warning",
+          title: "Stock display needs refreshing",
+          message: "The order was created and stock was reserved, but the product catalogue could not refresh. Reload the admin page to retrieve the latest stock.",
+          duration: 0,
+        });
+      }
 
       try {
         const latestOrders = await getCloudOrders();
@@ -767,6 +785,18 @@ function AdminDashboard({ session, onSignOut }) {
 
     try {
       const result = await dispatchCloudOrder(orderId);
+
+      try {
+        await refreshCloudCatalogue();
+      } catch (catalogueRefreshError) {
+        console.error("Dispatch succeeded, but catalogue refresh failed:", catalogueRefreshError);
+        notify({
+          type: "warning",
+          title: "Stock display needs refreshing",
+          message: "The order was dispatched successfully, but the product catalogue could not refresh. Reload the admin page to retrieve the latest stock.",
+          duration: 0,
+        });
+      }
 
       try {
         const latestOrders = await getCloudOrders();
@@ -1746,12 +1776,24 @@ function AdminDashboard({ session, onSignOut }) {
                   <button
                     type="button"
                     className="admin-whatsapp-new-order"
-                    onClick={() => {
-                      if (!whatsAppPendingAttempt) {
-                        setWhatsAppOrderError("");
-                        setWhatsAppOrderResult(null);
+                    onClick={async () => {
+                      try {
+                        await refreshCloudCatalogue();
+
+                        if (!whatsAppPendingAttempt) {
+                          setWhatsAppOrderError("");
+                          setWhatsAppOrderResult(null);
+                        }
+                        setWhatsAppOrderOpen(true);
+                      } catch (error) {
+                        console.error("Could not refresh stock before opening WhatsApp order:", error);
+                        notify({
+                          type: "error",
+                          title: "Latest stock could not be loaded",
+                          message: "The WhatsApp order form was not opened because current product availability could not be retrieved. Check your connection and try again.",
+                          duration: 0,
+                        });
                       }
-                      setWhatsAppOrderOpen(true);
                     }}
                   >
                     <Plus size={15} />

@@ -26,35 +26,31 @@ const formatPrice = (price) =>
 
 const WHATSAPP_NUMBER = "254792541321";
 
-function buildWhatsAppOrderMessage(cart) {
-  const items = cart.map((item) =>
-    `• ${item.name}\n  Size: ${item.size} | Qty: ${item.quantity}\n  Unit price: ${formatPrice(item.price)} | Line total: ${formatPrice(item.price * item.quantity)}`
+// Built only from the server's saved order, never from the browser cart.
+function buildWhatsAppOrderMessage(order) {
+  const items = order.items.map((item) =>
+    `• ${item.product_name}\n  Size: ${item.size} | Qty: ${item.quantity}\n  Unit price: ${formatPrice(Number(item.unit_price))} | Line total: ${formatPrice(Number(item.line_total))}`
   ).join("\n\n");
 
-  const subtotal = cart.reduce(
-    (total, item) => total + item.price * item.quantity,
-    0
-  );
-
   return [
-    "Hello SneakersHub 254, I'd like to order:",
+    `Hello SneakersHub 254, I've placed order ${order.order_number}:`,
     "",
     items,
     "",
-    `Subtotal: ${formatPrice(subtotal)}`,
+    `Subtotal: ${formatPrice(Number(order.subtotal))}`,
     "",
-    "MY DELIVERY DETAILS",
-    "Full name:",
-    "Phone number:",
-    "County:",
-    "Town:",
-    "Delivery address:",
-    "Delivery instructions (optional):",
+    `Name: ${order.customer_name}`,
+    `Phone: ${order.customer_phone}`,
+    ...(order.customer_email ? [`Email: ${order.customer_email}`] : []),
+    `Delivery: ${order.delivery_address}, ${order.town}, ${order.county}`,
+    ...(order.delivery_instructions
+      ? [`Delivery instructions: ${order.delivery_instructions}`]
+      : []),
+    `Stock reserved until: ${new Date(order.reservation_expires_at).toLocaleString("en-KE", { timeZone: "Africa/Nairobi" })}`,
     "",
-    "Please check product availability and confirm the full amount, including any applicable delivery charges. I will make payment once you have confirmed the details."
+    "Please confirm the full amount, including any delivery charges. I will pay once you have confirmed."
   ].join("\n");
 }
-
 const SAVED_CART_KEY = "sneakershub.cart.v1";
 
 function readSavedCart() {
@@ -176,10 +172,13 @@ function checkoutErrorMessage(result, status) {
 const CHECKOUT_IDEMPOTENCY_STORAGE_KEY =
   "sneakershub.checkout.idempotency.v1";
 
-function getCheckoutIdempotencyToken() {
+const WHATSAPP_IDEMPOTENCY_STORAGE_KEY =
+  "sneakershub.whatsapp-checkout.idempotency.v1";
+
+function getCheckoutIdempotencyToken(storageKey = CHECKOUT_IDEMPOTENCY_STORAGE_KEY) {
   try {
     const existing = window.sessionStorage.getItem(
-      CHECKOUT_IDEMPOTENCY_STORAGE_KEY
+      storageKey
     );
 
     if (existing !== null) {
@@ -201,12 +200,12 @@ function getCheckoutIdempotencyToken() {
       .replace(/=+$/g, "");
 
     window.sessionStorage.setItem(
-      CHECKOUT_IDEMPOTENCY_STORAGE_KEY,
+      storageKey,
       token
     );
 
     if (
-      window.sessionStorage.getItem(CHECKOUT_IDEMPOTENCY_STORAGE_KEY) !==
+      window.sessionStorage.getItem(storageKey) !==
       token
     ) {
       throw new Error("CHECKOUT_SESSION_UNAVAILABLE");
@@ -434,12 +433,14 @@ function App() {
   const [cartOpen, setCartOpen] = useState(false);
   const [checkoutOpen, setCheckoutOpen] = useState(false);
   const [orderPlaced, setOrderPlaced] = useState(false);
+  const [checkoutChannel, setCheckoutChannel] = useState("website");
   const [orderResult, setOrderResult] = useState(null);
   const [checkoutSubmitting, setCheckoutSubmitting] = useState(false);
   const [checkoutError, setCheckoutError] = useState("");
   const [turnstileToken, setTurnstileToken] = useState("");
   const turnstileContainerRef = useRef(null);
   const turnstileWidgetIdRef = useRef(null);
+  const keepCheckoutErrorRef = useRef(false);
   const [searchTerm, setSearchTerm] = useState("");
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const searchInputRef = useRef(null);
@@ -523,7 +524,9 @@ function App() {
         sitekey: siteKey,
         callback: (token) => {
           setTurnstileToken(token);
-          setCheckoutError("");
+          // Some errors must stay visible after the replacement token arrives.
+          if (keepCheckoutErrorRef.current) keepCheckoutErrorRef.current = false;
+          else setCheckoutError("");
         },
         "expired-callback": () => {
           setTurnstileToken("");
@@ -609,9 +612,14 @@ function App() {
     );
   };
 
+  // Saved cart links expire after an hour, so prefer the freshly loaded product photo.
+  const cartImage = (item) =>
+    products.find((product) => String(product.id) === String(item.id))?.image || item.image;
+
   const handleCheckoutSubmit = async (event) => {
     event.preventDefault();
     setCheckoutError("");
+    keepCheckoutErrorRef.current = false;
 
     if (checkoutSubmitting) return;
 
@@ -635,7 +643,10 @@ function App() {
       return !currentSize || availableStock < item.quantity;
     });
 
-    if (unavailableItem) {
+    const isWhatsApp = checkoutChannel === "whatsapp";
+
+    // The WhatsApp endpoint checks stock itself and must be able to return an earlier order on retry.
+    if (unavailableItem && !isWhatsApp) {
       const currentProduct = products.find(
         (product) => String(product.id) === String(unavailableItem.id)
       );
@@ -660,11 +671,23 @@ function App() {
       return;
     }
 
+    // A submitted token cannot be reused.
+    const resetTurnstile = (keepError = isWhatsApp) => {
+      if (window.turnstile && turnstileWidgetIdRef.current !== null) {
+        keepCheckoutErrorRef.current = keepError;
+        window.turnstile.reset(turnstileWidgetIdRef.current);
+        setTurnstileToken("");
+      }
+    };
+
     setCheckoutSubmitting(true);
 
     try {
       const formData = new FormData(event.currentTarget);
-      const idempotencyToken = getCheckoutIdempotencyToken();
+      const idempotencyKey = isWhatsApp
+        ? WHATSAPP_IDEMPOTENCY_STORAGE_KEY
+        : CHECKOUT_IDEMPOTENCY_STORAGE_KEY;
+      const idempotencyToken = getCheckoutIdempotencyToken(idempotencyKey);
 
       const payload = {
         idempotency_token: idempotencyToken,
@@ -691,7 +714,7 @@ function App() {
       }
 
       const response = await fetch(
-        `${supabaseUrl}/functions/v1/create-order`,
+        `${supabaseUrl}/functions/v1/${isWhatsApp ? "create-customer-whatsapp-order" : "create-order"}`,
         {
           method: "POST",
           headers: {
@@ -706,11 +729,7 @@ function App() {
 
       if (!response.ok) {
         setCheckoutError(checkoutErrorMessage(result, response.status));
-
-        if (window.turnstile && turnstileWidgetIdRef.current !== null) {
-          window.turnstile.reset(turnstileWidgetIdRef.current);
-          setTurnstileToken("");
-        }
+        resetTurnstile();
 
         return;
       }
@@ -732,27 +751,66 @@ function App() {
         setCheckoutError(
           "We received an unexpected checkout response. Please contact the store before trying again to avoid placing a duplicate order."
         );
+        resetTurnstile(true);
         return;
       }
 
+      const rememberTracking = () => {
+        const saved = saveTrackingOrder(result.order.order_number, result.tracking_path);
+        setSavedTrackingOrders(readSavedTrackingOrders());
+        return saved;
+      };
+
+      if (isWhatsApp) {
+        const { order } = result;
+        const hasDetails =
+          Array.isArray(order.items) &&
+          order.items.length > 0 &&
+          order.items.every((item) => item.product_name && Number.isFinite(Number(item.line_total))) &&
+          Number.isFinite(Number(order.subtotal)) &&
+          Boolean(order.reservation_expires_at);
+
+        if (!hasDetails) {
+          setCheckoutError("We received an incomplete order response. Please contact the store before trying again.");
+          resetTurnstile();
+          return;
+        }
+
+        // An identical retry can return an order the store has already started processing.
+        if (["pending", "paid"].includes(order.payment_status) || order.reservation_status === "consumed") {
+          const saved = rememberTracking();
+          setCheckoutError(`Order ${order.order_number} is already being processed. ${saved ? "Its tracking link is saved in this browser. " : ""}Please contact the store instead of ordering again.`);
+          resetTurnstile();
+          return;
+        }
+
+        // An identical retry can return an order whose reservation has since ended.
+        if (order.reservation_status !== "reserved" || new Date(order.reservation_expires_at) <= new Date()) {
+          const saved = rememberTracking();
+          if (!saved) setTrackingStorageWarning(true);
+
+          window.sessionStorage.removeItem(idempotencyKey);
+          setCheckoutError(`Your earlier order ${order.order_number} no longer has reserved stock. Submit again to place a new order.${saved ? "" : ` We couldn't save its tracking link, so copy it now: ${window.location.origin}${result.tracking_path}`}`);
+          resetTurnstile();
+          return;
+        }
+      }
+
       try {
-        window.sessionStorage.removeItem(CHECKOUT_IDEMPOTENCY_STORAGE_KEY);
+        window.sessionStorage.removeItem(idempotencyKey);
       } catch (storageError) {
         console.error("Could not clear completed checkout session:", storageError);
       }
 
-      const trackingSaved = saveTrackingOrder(
-        result.order.order_number,
-        result.tracking_path
-      );
-      setTrackingStorageWarning(!trackingSaved);
-      setSavedTrackingOrders(readSavedTrackingOrders());
+      setTrackingStorageWarning(!rememberTracking());
 
       setOrderResult({
         ...result.order,
         tracking_path: result.tracking_path,
+        channel: checkoutChannel,
       });
       setOrderPlaced(true);
+      if (isWhatsApp) setCart([]);
     } catch (error) {
       console.error("Checkout submission failed:", error);
 
@@ -766,10 +824,7 @@ function App() {
               : "We couldn't connect to checkout. Check your internet connection and try again. Your shopping bag is unchanged."
       );
 
-      if (window.turnstile && turnstileWidgetIdRef.current !== null) {
-        window.turnstile.reset(turnstileWidgetIdRef.current);
-        setTurnstileToken("");
-      }
+      resetTurnstile();
     } finally {
       setCheckoutSubmitting(false);
     }
@@ -1328,7 +1383,7 @@ function App() {
 
                     return (
                       <div className="cart-item" key={`${item.id}-${item.size}-${index}`}>
-                        <img src={item.image} alt={item.name} />
+                        <img src={cartImage(item)} alt={item.name} />
                         <div className="cart-item-info">
                           <h3>{item.name}</h3>
                           <p>Size: {item.size}</p>
@@ -1373,16 +1428,21 @@ function App() {
                     <strong>{formatPrice(cart.reduce((total, item) => total + item.price * item.quantity, 0))}</strong>
                   </div>
                   <p>Outside Naivasha, we'll confirm your delivery fee before payment.</p>
-                  <a
+                  <button
+                    type="button"
                     className="primary-button cart-checkout cart-whatsapp"
-                    href={`https://wa.me/${WHATSAPP_NUMBER}?text=${encodeURIComponent(buildWhatsAppOrderMessage(cart))}`}
-                    target="_blank"
-                    rel="noopener noreferrer"
+                    onClick={() => {
+                      setCheckoutChannel("whatsapp");
+                      setCartOpen(false);
+                      setCheckoutOpen(true);
+                      setOrderPlaced(false);
+                    }}
                   >
                     <MessageCircle size={18} />
                     Order via WhatsApp
-                  </a>
+                  </button>
                   <button className="primary-button cart-checkout cart-checkout-secondary" onClick={() => {
+                    setCheckoutChannel("website");
                     setCartOpen(false);
                     setCheckoutOpen(true);
                     setOrderPlaced(false);
@@ -1408,6 +1468,17 @@ function App() {
                 <h1>Order received!</h1>
                 <p>Your order number is <strong>{orderResult?.order_number}</strong>.</p>
                 <p>Your order is awaiting delivery confirmation. No payment has been made.</p>
+                {orderResult?.channel === "whatsapp" && (
+                  <a
+                    className="primary-button cart-whatsapp"
+                    href={`https://wa.me/${WHATSAPP_NUMBER}?text=${encodeURIComponent(buildWhatsAppOrderMessage(orderResult))}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    <MessageCircle size={18} />
+                    Send order on WhatsApp
+                  </a>
+                )}
                 {orderResult?.tracking_path && (
                   <a className="primary-button" href={orderResult.tracking_path}>
                     Track your order
@@ -1468,7 +1539,7 @@ function App() {
                       type="submit"
                       disabled={checkoutSubmitting}
                     >
-                      {checkoutSubmitting ? "Submitting order..." : "Place order"}
+                      {checkoutSubmitting ? "Submitting order..." : checkoutChannel === "whatsapp" ? "Save order and continue to WhatsApp" : "Place order"}
                     </button>
                   </form>
 
@@ -1476,7 +1547,7 @@ function App() {
                     <h2>Your order</h2>
                     {cart.map((item, index) => (
                       <div className="checkout-summary-item" key={`${item.id}-${item.size}-${index}`}>
-                        <img src={item.image} alt={item.name} />
+                        <img src={cartImage(item)} alt={item.name} />
                         <div><strong>{item.name}</strong><span>Size {item.size} · Qty {item.quantity}</span></div>
                         <strong>{formatPrice(item.price * item.quantity)}</strong>
                       </div>

@@ -11,6 +11,23 @@ const ALLOWED_TYPES = {
   "image/webp": "webp",
 };
 
+function createUniqueImageId() {
+  const cryptoApi = globalThis.crypto;
+
+  if (typeof cryptoApi?.randomUUID === "function") {
+    return cryptoApi.randomUUID();
+  }
+
+  if (typeof cryptoApi?.getRandomValues === "function") {
+    const bytes = cryptoApi.getRandomValues(new Uint8Array(16));
+    return Array.from(bytes, (byte) =>
+      byte.toString(16).padStart(2, "0")
+    ).join("");
+  }
+
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`;
+}
+
 function mapProduct(product, sizes, images) {
   const primaryIndex = product.primary_image_index || 0;
   const mainImage = images[primaryIndex] || images[0];
@@ -110,6 +127,31 @@ export async function getCloudProductStock(productIds) {
   return data || [];
 }
 
+const NETWORK_ERROR = /failed to fetch|networkerror|load failed|network request failed/i;
+
+async function uploadProductPhoto(path, file) {
+  const send = () => supabase.storage.from(BUCKET).upload(path, file, {
+    contentType: file.type,
+    upsert: false,
+  });
+
+  let { error } = await send();
+
+  if (error && NETWORK_ERROR.test(error.message)) {
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    ({ error } = await send());
+
+    // The first attempt reached storage even though its response was lost.
+    if (error && String(error.statusCode) === "409") return;
+
+    if (error && NETWORK_ERROR.test(error.message)) {
+      throw new Error(`Photo storage could not be reached after two attempts. Check your connection, pause any ad or data blocker, then try again. (${error.message})`);
+    }
+  }
+
+  if (error) throw error;
+}
+
 function createProductSaveError(stage, error) {
   const detail = error?.message || String(error || "Unknown error");
   const wrapped = new Error(`${stage}: ${detail}`);
@@ -153,6 +195,20 @@ export async function saveCloudProduct(productData, existingProduct = null) {
   const warnings = [];
 
   try {
+    if (productId) {
+      stage = "Checking the product still exists";
+      const { data, error } = await supabase
+        .from("products")
+        .select("id")
+        .eq("id", productId)
+        .maybeSingle();
+
+      if (error) throw error;
+      if (!data) {
+        throw new Error("This product no longer exists or is not available to your account. Nothing was saved. Reload the admin page to get the latest product list.");
+      }
+    }
+
     if (!productId) {
       stage = "Creating product record";
       const { data, error } = await supabase
@@ -179,15 +235,10 @@ export async function saveCloudProduct(productData, existingProduct = null) {
     for (const image of images) {
       if (image.file) {
         const extension = ALLOWED_TYPES[image.file.type];
-        const path = `${productId}/${crypto.randomUUID()}.${extension}`;
+        const path = `${productId}/${createUniqueImageId()}.${extension}`;
         stage = `Uploading photo "${image.file.name || "selected photo"}"`;
 
-        const { error } = await supabase.storage.from(BUCKET).upload(path, image.file, {
-          contentType: image.file.type,
-          upsert: false,
-        });
-
-        if (error) throw error;
+        await uploadProductPhoto(path, image.file);
         uploadedPaths.push(path);
         imagePaths.push(path);
       } else if (image.path) {

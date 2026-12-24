@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useNotifications } from "./components/NotificationContext";
 import { getCloudProducts, saveCloudProduct, updateCloudProductStatus, deleteCloudProduct } from "./lib/cloudProducts";
 import {
@@ -168,6 +168,77 @@ function getSavedWhatsAppOrderAttempt() {
   }
 }
 
+
+async function prepareProductImage(originalFile) {
+  let bitmap;
+
+  try {
+    if (typeof createImageBitmap !== "function") {
+      throw new Error("Image processing is not supported by this browser.");
+    }
+
+    bitmap = await createImageBitmap(originalFile);
+
+    const canvas = document.createElement("canvas");
+    canvas.width = 1000;
+    canvas.height = 1000;
+
+    const context = canvas.getContext("2d");
+    if (!context) throw new Error("Could not prepare the photo canvas.");
+
+    context.fillStyle = "#f3f3f0";
+    context.fillRect(0, 0, 1000, 1000);
+
+    const scale = Math.min(
+      1,
+      1000 / bitmap.width,
+      1000 / bitmap.height
+    );
+
+    const width = bitmap.width * scale;
+    const height = bitmap.height * scale;
+    const x = (1000 - width) / 2;
+    const y = (1000 - height) / 2;
+
+    context.drawImage(bitmap, x, y, width, height);
+
+    const blob = await new Promise((resolve, reject) => {
+      canvas.toBlob(
+        (result) => result ? resolve(result) : reject(
+          new Error("Could not create the prepared photo.")
+        ),
+        "image/jpeg",
+        0.9
+      );
+    });
+
+    const filename = originalFile.name.replace(/\.[^.]+$/, "") || "product-photo";
+    const preparedFile = new File(
+      [blob],
+      `${filename}.jpg`,
+      { type: "image/jpeg", lastModified: Date.now() }
+    );
+
+    return {
+      file: preparedFile,
+      originalFile,
+      warning: Math.min(bitmap.width, bitmap.height) < 700
+        ? "This photo has low resolution. A clearer original may look better."
+        : "",
+    };
+  } catch (error) {
+    console.warn("Photo preparation failed; using the original photo:", error);
+
+    return {
+      file: originalFile,
+      originalFile,
+      warning: "This photo could not be automatically prepared. The original will be uploaded.",
+    };
+  } finally {
+    bitmap?.close();
+  }
+}
+
 function AdminDashboard({ session, onSignOut }) {
   const { notify, confirmAction } = useNotifications();
   const [products, setProducts] = useState([]);
@@ -231,10 +302,15 @@ function AdminDashboard({ session, onSignOut }) {
   const [deliveryArrangementError, setDeliveryArrangementError] = useState("");
   const [markingDelivered, setMarkingDelivered] = useState(false);
   const [productSaving, setProductSaving] = useState(false);
+  const productSavingRef = useRef(false);
+  const [readingPhotos, setReadingPhotos] = useState(false);
+  const editorSessionRef = useRef(0);
+  const readingPhotosRef = useRef(false);
   const [activePage, setActivePage] = useState("Overview");
   const [showForm, setShowForm] = useState(false);
   const [editingProductId, setEditingProductId] = useState(null);
   const [productImages, setProductImages] = useState([]);
+  const productImagesRef = useRef([]);
   const [primaryImageIndex, setPrimaryImageIndex] = useState(0);
   const [mobileMenu, setMobileMenu] = useState(false);
 
@@ -1019,10 +1095,22 @@ function AdminDashboard({ session, onSignOut }) {
     }
   }
 
-  function handleImageUpload(event) {
+  // The ref always holds the latest list, so preview cleanup never happens inside a state updater.
+  function replaceProductImages(images) {
+    productImagesRef.current = images;
+    setProductImages(images);
+  }
+
+  async function handleImageUpload(event) {
+    // State updates are not immediate, so a ref blocks a second selection event.
+    if (productSavingRef.current || readingPhotosRef.current) {
+      event.target.value = "";
+      return;
+    }
+
     const files = Array.from(event.target.files || []);
     const allowedTypes = ["image/jpeg", "image/png", "image/webp"];
-    const remainingSlots = 5 - productImages.length;
+    const remainingSlots = 5 - productImagesRef.current.length;
 
     if (remainingSlots <= 0) {
       notify({
@@ -1046,57 +1134,96 @@ function AdminDashboard({ session, onSignOut }) {
       });
     }
 
-    acceptedFiles.forEach((file) => {
-      if (!allowedTypes.includes(file.type)) {
-        rejectedFiles.push(`${file.name}: use JPG, PNG or WebP.`);
-        return;
+    const input = event.target;
+    const session = editorSessionRef.current;
+    let added = false;
+    readingPhotosRef.current = true;
+    setReadingPhotos(true);
+
+    try {
+      for (const file of acceptedFiles) {
+        if (!allowedTypes.includes(file.type)) {
+          rejectedFiles.push(`${file.name}: use JPG, PNG or WebP.`);
+          continue;
+        }
+
+        if (file.size > 5 * 1024 * 1024) {
+          rejectedFiles.push(`${file.name}: file is larger than 5 MB.`);
+          continue;
+        }
+
+        try {
+          // Copy into memory now, so saving does not depend on the phone or cloud file still being readable.
+          const originalCopy = new File([await file.arrayBuffer()], file.name, {
+            type: file.type,
+            lastModified: file.lastModified,
+          });
+
+          const prepared = await prepareProductImage(originalCopy);
+
+          validImages.push({
+            id: `${file.name}-${file.lastModified}-${Math.random()}`,
+            file: prepared.file,
+            originalFile: prepared.originalFile,
+            warning: prepared.warning,
+            preview: URL.createObjectURL(prepared.file),
+          });
+        } catch (error) {
+          console.error("Could not read selected photo:", error);
+          rejectedFiles.push(`${file.name}: could not be read. Save it to this device, then select it again.`);
+        }
       }
 
-      if (file.size > 5 * 1024 * 1024) {
-        rejectedFiles.push(`${file.name}: file is larger than 5 MB.`);
-        return;
+      // The editor was closed or switched while the photos were being read.
+      // Nothing is awaited between this check and the update below.
+      if (session !== editorSessionRef.current) return;
+
+      const current = productImagesRef.current;
+      const room = Math.max(0, 5 - current.length);
+      validImages.slice(room).forEach(({ preview }) => URL.revokeObjectURL(preview));
+      replaceProductImages([...current, ...validImages.slice(0, room)]);
+      added = true;
+
+      if (rejectedFiles.length > 0) {
+        notify({
+          type: "error",
+          title: "Some photos could not be added",
+          message: rejectedFiles.join(" "),
+          duration: 0,
+        });
+      } else if (validImages.length > 0) {
+        notify({
+          type: "success",
+          title: "Photos added",
+          message: `${validImages.length} photo${validImages.length === 1 ? " was" : "s were"} added to this product.`,
+        });
       }
-
-      validImages.push({
-        id: `${file.name}-${file.lastModified}-${Math.random()}`,
-        file,
-        preview: URL.createObjectURL(file),
-      });
-    });
-
-    setProductImages((current) => [...current, ...validImages]);
-
-    if (rejectedFiles.length > 0) {
+    } catch (error) {
+      console.error("Photo selection failed:", error);
       notify({
         type: "error",
-        title: "Some photos could not be added",
-        message: rejectedFiles.join(" "),
+        title: "Photos could not be added",
+        message: "Something went wrong while reading your photos. Please select them again.",
         duration: 0,
       });
-    } else if (validImages.length > 0) {
-      notify({
-        type: "success",
-        title: "Photos added",
-        message: `${validImages.length} photo${validImages.length === 1 ? " was" : "s were"} added to this product.`,
-      });
+    } finally {
+      if (!added) validImages.forEach(({ preview }) => URL.revokeObjectURL(preview));
+      input.value = "";
+      readingPhotosRef.current = false;
+      setReadingPhotos(false);
     }
-
-    event.target.value = "";
   }
 
   function moveProductImage(index, direction) {
+    if (productSavingRef.current) return;
+
     const targetIndex = index + direction;
+    const updated = [...productImagesRef.current];
 
-    if (targetIndex < 0 || targetIndex >= productImages.length) return;
+    if (targetIndex < 0 || targetIndex >= updated.length) return;
 
-    setProductImages((current) => {
-      const updated = [...current];
-      [updated[index], updated[targetIndex]] = [
-        updated[targetIndex],
-        updated[index],
-      ];
-      return updated;
-    });
+    [updated[index], updated[targetIndex]] = [updated[targetIndex], updated[index]];
+    replaceProductImages(updated);
 
     setPrimaryImageIndex((current) => {
       if (current === index) return targetIndex;
@@ -1105,19 +1232,28 @@ function AdminDashboard({ session, onSignOut }) {
     });
   }
 
+  function setMainProductImage(index) {
+    if (productSavingRef.current) return;
+    setPrimaryImageIndex(index);
+  }
+
   function removeProductImage(imageId) {
-    setProductImages((current) => {
-      const imageIndex = current.findIndex((image) => image.id === imageId);
-      const updated = current.filter((image) => image.id !== imageId);
+    if (productSavingRef.current) return;
 
-      if (imageIndex === primaryImageIndex) {
-        setPrimaryImageIndex(0);
-      } else if (imageIndex < primaryImageIndex) {
-        setPrimaryImageIndex((index) => Math.max(0, index - 1));
-      }
+    const current = productImagesRef.current;
+    const imageIndex = current.findIndex((image) => image.id === imageId);
+    if (imageIndex === -1) return;
 
-      return updated;
-    });
+    const { preview } = current[imageIndex];
+    if (preview?.startsWith("blob:")) URL.revokeObjectURL(preview);
+
+    replaceProductImages(current.filter((image) => image.id !== imageId));
+
+    if (imageIndex === primaryImageIndex) {
+      setPrimaryImageIndex(0);
+    } else if (imageIndex < primaryImageIndex) {
+      setPrimaryImageIndex((index) => Math.max(0, index - 1));
+    }
   }
 
   function openDashboardFilter(page, filter) {
@@ -1143,13 +1279,62 @@ function AdminDashboard({ session, onSignOut }) {
     return matchesSearch && matchesFilter;
   });
 
+  function resetProductEditor() {
+    editorSessionRef.current += 1;
+    productImagesRef.current.forEach(({ preview }) => {
+      if (preview?.startsWith("blob:")) URL.revokeObjectURL(preview);
+    });
+
+    setEditingProductId(null);
+    replaceProductImages([]);
+    setPrimaryImageIndex(0);
+
+    setNewProduct({
+      name: "",
+      description: "",
+      category: "Everyday Sneakers",
+      price: "",
+      sizeStock: {
+        "38": "",
+        "39": "",
+        "40": "",
+        "41": "",
+        "42": "",
+        "43": "",
+        "44": "",
+      },
+    });
+  }
+
+  function closeProductEditor() {
+    resetProductEditor();
+    setShowForm(false);
+  }
+
+  function openAddProduct() {
+    if (productSavingRef.current) return;
+
+    resetProductEditor();
+    setShowForm(true);
+  }
+
   async function addProduct(event) {
     event.preventDefault();
-    if (productSaving) return;
+    if (productSavingRef.current || readingPhotosRef.current) return;
 
     const existingProduct = products.find(
       (product) => product.id === editingProductId
     );
+
+    if (editingProductId !== null && !existingProduct) {
+      notify({
+        type: "error",
+        title: "Product no longer available",
+        message: "The product being edited is no longer in the catalogue. Nothing was saved. Reload the admin page before trying again.",
+        duration: 0,
+      });
+      return;
+    }
 
     const availableSizes = Object.entries(newProduct.sizeStock)
       .filter(([size, quantity]) => {
@@ -1204,6 +1389,7 @@ function AdminDashboard({ session, onSignOut }) {
       primaryImageIndex,
     };
 
+    productSavingRef.current = true;
     setProductSaving(true);
 
     try {
@@ -1263,34 +1449,19 @@ function AdminDashboard({ session, onSignOut }) {
       }
       return;
     } finally {
+      productSavingRef.current = false;
       setProductSaving(false);
     }
 
-    setEditingProductId(null);
-    setProductImages([]);
-    setPrimaryImageIndex(0);
-
-    setNewProduct({
-      name: "",
-      description: "",
-      category: "Everyday Sneakers",
-      price: "",
-      sizeStock: {
-        "38": "",
-        "39": "",
-        "40": "",
-        "41": "",
-        "42": "",
-        "43": "",
-        "44": "",
-      },
-    });
-
-    setShowForm(false);
+    closeProductEditor();
     setActivePage("Products");
   }
 
   function openEdit(product) {
+    if (productSavingRef.current) return;
+
+    resetProductEditor();
+
     const sizeStock = {
       "38": "",
       "39": "",
@@ -1320,7 +1491,7 @@ function AdminDashboard({ session, onSignOut }) {
     });
 
     setEditingProductId(product.id);
-    setProductImages(product.images || []);
+    replaceProductImages(product.images || []);
     setPrimaryImageIndex(product.primaryImageIndex || 0);
     setShowForm(true);
   }
@@ -1578,7 +1749,7 @@ function AdminDashboard({ session, onSignOut }) {
               <p>Manage your sneaker store from one place.</p>
             </div>
             {activePage === "Products" && (
-              <button className="admin-primary-button" onClick={() => setShowForm(true)}>
+              <button className="admin-primary-button" onClick={openAddProduct} disabled={productSaving}>
                 <Plus size={18} /> Add product
               </button>
             )}
@@ -1657,6 +1828,7 @@ function AdminDashboard({ session, onSignOut }) {
                 <ProductTable
                   products={products.slice(0, 4)}
                   onEdit={openEdit}
+                  editDisabled={productSaving}
                   onToggleStatus={toggleProductStatus}
                   onDelete={deleteProduct}
                 />
@@ -1768,6 +1940,7 @@ function AdminDashboard({ session, onSignOut }) {
               <ProductTable
                 products={filteredProducts}
                 onEdit={openEdit}
+                editDisabled={productSaving}
                 onToggleStatus={toggleProductStatus}
                 onDelete={deleteProduct}
               />
@@ -3124,14 +3297,14 @@ function AdminDashboard({ session, onSignOut }) {
       )}
 
       {showForm && (
-        <div className="admin-form-backdrop" onClick={() => !productSaving && setShowForm(false)}>
+        <div className="admin-form-backdrop" onClick={() => !productSaving && closeProductEditor()}>
           <form className="admin-product-form" onSubmit={addProduct} onClick={(event) => event.stopPropagation()}>
             <div className="admin-form-heading">
               <div>
                 <span className="admin-eyebrow">CATALOGUE MANAGEMENT</span>
                 <h2>{editingProductId !== null ? "Edit product" : "Add a product"}</h2>
               </div>
-              <button type="button" onClick={() => setShowForm(false)} disabled={productSaving}><X size={21} /></button>
+              <button type="button" onClick={closeProductEditor} disabled={productSaving}><X size={21} /></button>
             </div>
 
             <div className="admin-photo-section">
@@ -3148,7 +3321,7 @@ function AdminDashboard({ session, onSignOut }) {
                     accept="image/jpeg,image/png,image/webp"
                     multiple
                     onChange={handleImageUpload}
-                    disabled={productImages.length >= 5}
+                    disabled={productSaving || readingPhotos || productImages.length >= 5}
                   />
                 </label>
               </div>
@@ -3163,6 +3336,7 @@ function AdminDashboard({ session, onSignOut }) {
                     accept="image/jpeg,image/png,image/webp"
                     multiple
                     onChange={handleImageUpload}
+                    disabled={productSaving || readingPhotos}
                   />
                 </label>
               ) : (
@@ -3173,6 +3347,9 @@ function AdminDashboard({ session, onSignOut }) {
                       key={image.id}
                     >
                       <img src={image.preview} alt={`Product photo ${index + 1}`} />
+                      {image.warning && (
+                        <p className="admin-photo-warning">{image.warning}</p>
+                      )}
                       {primaryImageIndex === index && (
                         <span className="admin-primary-photo-label">Main photo</span>
                       )}
@@ -3180,7 +3357,7 @@ function AdminDashboard({ session, onSignOut }) {
                         <button
                           type="button"
                           onClick={() => moveProductImage(index, -1)}
-                          disabled={index === 0}
+                          disabled={productSaving || index === 0}
                           aria-label="Move photo left"
                         >
                           <ChevronLeft size={15} />
@@ -3188,21 +3365,22 @@ function AdminDashboard({ session, onSignOut }) {
                         <button
                           type="button"
                           onClick={() => moveProductImage(index, 1)}
-                          disabled={index === productImages.length - 1}
+                          disabled={productSaving || index === productImages.length - 1}
                           aria-label="Move photo right"
                         >
                           <ChevronRight size={15} />
                         </button>
                         <button
                           type="button"
-                          onClick={() => setPrimaryImageIndex(index)}
-                          disabled={primaryImageIndex === index}
+                          onClick={() => setMainProductImage(index)}
+                          disabled={productSaving || primaryImageIndex === index}
                         >
                           {primaryImageIndex === index ? "Main photo" : "Set as main"}
                         </button>
                         <button
                           type="button"
                           onClick={() => removeProductImage(image.id)}
+                          disabled={productSaving}
                           aria-label="Remove photo"
                         >
                           <X size={15} />
@@ -3223,6 +3401,7 @@ function AdminDashboard({ session, onSignOut }) {
               <input
                 required
                 value={newProduct.name}
+                disabled={productSaving}
                 onChange={(event) => setNewProduct({ ...newProduct, name: event.target.value })}
                 placeholder="e.g. Everyday Runner"
               />
@@ -3233,6 +3412,7 @@ function AdminDashboard({ session, onSignOut }) {
               <textarea
                 rows={4}
                 value={newProduct.description}
+                disabled={productSaving}
                 onChange={(event) => setNewProduct({ ...newProduct, description: event.target.value })}
                 placeholder="Describe the sneaker, its style, comfort and features..."
               />
@@ -3242,6 +3422,7 @@ function AdminDashboard({ session, onSignOut }) {
               Category
               <select
                 value={newProduct.category}
+                disabled={productSaving}
                 onChange={(event) => setNewProduct({ ...newProduct, category: event.target.value })}
               >
                 <option>Everyday Sneakers</option>
@@ -3259,6 +3440,7 @@ function AdminDashboard({ session, onSignOut }) {
                   type="number"
                   min="1"
                   value={newProduct.price}
+                  disabled={productSaving}
                   onChange={(event) => setNewProduct({ ...newProduct, price: event.target.value })}
                   placeholder="2800"
                 />
@@ -3273,6 +3455,7 @@ function AdminDashboard({ session, onSignOut }) {
                         type="number"
                         min="0"
                         value={quantity}
+                        disabled={productSaving}
                         onChange={(event) =>
                           setNewProduct({
                             ...newProduct,
@@ -3298,9 +3481,9 @@ function AdminDashboard({ session, onSignOut }) {
             <p className="admin-form-note">Products are saved as drafts. Publish a product when it is ready for customers.</p>
 
             <div className="admin-form-actions">
-              <button type="button" onClick={() => setShowForm(false)} disabled={productSaving}>Cancel</button>
-              <button type="submit" className="admin-primary-button" disabled={productSaving}>
-                {productSaving ? "Saving..." : editingProductId !== null ? "Save changes" : "Add draft product"}
+              <button type="button" onClick={closeProductEditor} disabled={productSaving}>Cancel</button>
+              <button type="submit" className="admin-primary-button" disabled={productSaving || readingPhotos}>
+                {readingPhotos ? "Reading photos..." : productSaving ? "Saving..." : editingProductId !== null ? "Save changes" : "Add draft product"}
               </button>
             </div>
           </form>
@@ -3684,7 +3867,7 @@ function AdminApp() {
   );
 }
 
-function ProductTable({ products, onEdit, onToggleStatus, onDelete }) {
+function ProductTable({ products, onEdit, editDisabled, onToggleStatus, onDelete }) {
   return (
     <div className="admin-table-wrap">
       <table className="admin-product-table">
@@ -3722,7 +3905,7 @@ function ProductTable({ products, onEdit, onToggleStatus, onDelete }) {
               </td>
               <td>
                 <div className="admin-product-actions">
-                  <button type="button" onClick={() => onEdit(product)}>Edit</button>
+                  <button type="button" onClick={() => onEdit(product)} disabled={editDisabled}>Edit</button>
                   <button type="button" onClick={() => onToggleStatus(product.id)}>
                     {product.status === "Published" ? "Unpublish" : "Publish"}
                   </button>

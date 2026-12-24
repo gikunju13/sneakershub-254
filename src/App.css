@@ -1012,9 +1012,11 @@ img {
 }
 
 .cart-item img {
+  flex-shrink: 0;
   width: 115px;
   height: 125px;
-  object-fit: cover;
+  object-fit: contain;
+  background: #f3f3f0;
 }
 
 .cart-item-info {
@@ -1218,9 +1220,11 @@ img {
 }
 
 .checkout-summary-item img {
+  flex-shrink: 0;
   width: 65px;
   height: 70px;
-  object-fit: cover;
+  object-fit: contain;
+  background: #f3f3f0;
 }
 
 .checkout-summary-item div {
@@ -1434,9 +1438,11 @@ img {
 }
 
 .checkout-summary-item img {
+  flex-shrink: 0;
   width: 65px;
   height: 70px;
-  object-fit: cover;
+  object-fit: contain;
+  background: #f3f3f0;
 }
 
 .checkout-summary-item div {

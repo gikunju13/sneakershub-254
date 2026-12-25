@@ -52,6 +52,20 @@ function buildWhatsAppOrderMessage(order) {
   ].join("\n");
 }
 const SAVED_CART_KEY = "sneakershub.cart.v1";
+const SAVED_WISHLIST_KEY = "sneakershub.wishlist.v1";
+
+function readSavedWishlist() {
+  try {
+    const saved = JSON.parse(window.localStorage.getItem(SAVED_WISHLIST_KEY) || "[]");
+    if (!Array.isArray(saved)) return [];
+
+    return saved.filter((id) =>
+      typeof id === "string" || typeof id === "number"
+    );
+  } catch {
+    return [];
+  }
+}
 
 function readSavedCart() {
   try {
@@ -429,7 +443,14 @@ function App() {
     }
   }, [cart]);
 
-  const [wishlist, setWishlist] = useState([]);
+  const [wishlist, setWishlist] = useState(readSavedWishlist);
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(SAVED_WISHLIST_KEY, JSON.stringify(wishlist));
+    } catch (error) {
+      console.error("Could not save wishlist:", error);
+    }
+  }, [wishlist]);
   const [cartOpen, setCartOpen] = useState(false);
   const [checkoutOpen, setCheckoutOpen] = useState(false);
   const [orderPlaced, setOrderPlaced] = useState(false);

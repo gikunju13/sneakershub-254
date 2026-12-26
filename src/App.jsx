@@ -458,10 +458,6 @@ function App() {
   const [orderResult, setOrderResult] = useState(null);
   const [checkoutSubmitting, setCheckoutSubmitting] = useState(false);
   const [checkoutError, setCheckoutError] = useState("");
-  const [turnstileToken, setTurnstileToken] = useState("");
-  const turnstileContainerRef = useRef(null);
-  const turnstileWidgetIdRef = useRef(null);
-  const keepCheckoutErrorRef = useRef(false);
   const [searchTerm, setSearchTerm] = useState("");
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const searchInputRef = useRef(null);
@@ -524,71 +520,6 @@ function App() {
   const [selectedCategory, setSelectedCategory] = useState("all");
   const [priceRange, setPriceRange] = useState("all");
 
-  useEffect(() => {
-    if (!checkoutOpen || orderPlaced) return;
-
-    let cancelled = false;
-    let script = null;
-    let loadHandler = null;
-
-    const renderWidget = () => {
-      if (cancelled || !window.turnstile || !turnstileContainerRef.current) return;
-
-      const siteKey = import.meta.env.VITE_TURNSTILE_SITE_KEY;
-      if (!siteKey) {
-        setCheckoutError("Secure checkout is temporarily unavailable. Please try again later.");
-        return;
-      }
-
-      setTurnstileToken("");
-      turnstileWidgetIdRef.current = window.turnstile.render(turnstileContainerRef.current, {
-        sitekey: siteKey,
-        callback: (token) => {
-          setTurnstileToken(token);
-          // Some errors must stay visible after the replacement token arrives.
-          if (keepCheckoutErrorRef.current) keepCheckoutErrorRef.current = false;
-          else setCheckoutError("");
-        },
-        "expired-callback": () => {
-          setTurnstileToken("");
-          setCheckoutError("Security verification expired. Please complete the check again.");
-        },
-        "error-callback": () => {
-          setTurnstileToken("");
-          setCheckoutError("Security verification could not be completed. Please try again.");
-        },
-      });
-    };
-
-    const scriptUrl = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
-    script = document.querySelector(`script[src="${scriptUrl}"]`);
-
-    if (window.turnstile) {
-      renderWidget();
-    } else if (script) {
-      loadHandler = renderWidget;
-      script.addEventListener("load", loadHandler);
-    } else {
-      script = document.createElement("script");
-      script.src = scriptUrl;
-      script.async = true;
-      script.defer = true;
-      script.onload = renderWidget;
-      script.onerror = () => {
-        if (!cancelled) setCheckoutError("Secure checkout could not load. Check your connection and refresh the page.");
-      };
-      document.head.appendChild(script);
-    }
-
-    return () => {
-      cancelled = true;
-      if (script && loadHandler) script.removeEventListener("load", loadHandler);
-      if (turnstileWidgetIdRef.current !== null && window.turnstile) {
-        window.turnstile.remove(turnstileWidgetIdRef.current);
-        turnstileWidgetIdRef.current = null;
-      }
-    };
-  }, [checkoutOpen, orderPlaced]);
 
   const selectedProduct = products.find(
     (product) => String(product.id) === productRouteId
@@ -640,7 +571,6 @@ function App() {
   const handleCheckoutSubmit = async (event) => {
     event.preventDefault();
     setCheckoutError("");
-    keepCheckoutErrorRef.current = false;
 
     if (checkoutSubmitting) return;
 
@@ -687,19 +617,6 @@ function App() {
       return;
     }
 
-    if (!turnstileToken) {
-      setCheckoutError("Please complete the security verification.");
-      return;
-    }
-
-    // A submitted token cannot be reused.
-    const resetTurnstile = (keepError = isWhatsApp) => {
-      if (window.turnstile && turnstileWidgetIdRef.current !== null) {
-        keepCheckoutErrorRef.current = keepError;
-        window.turnstile.reset(turnstileWidgetIdRef.current);
-        setTurnstileToken("");
-      }
-    };
 
     setCheckoutSubmitting(true);
 
@@ -719,7 +636,6 @@ function App() {
         town: formData.get("town"),
         delivery_address: formData.get("address"),
         delivery_instructions: formData.get("instructions") || null,
-        turnstile_token: turnstileToken,
         items: cart.map((item) => ({
           product_id: Number(item.id),
           size: String(item.size),
@@ -750,7 +666,6 @@ function App() {
 
       if (!response.ok) {
         setCheckoutError(checkoutErrorMessage(result, response.status));
-        resetTurnstile();
 
         return;
       }
@@ -772,7 +687,6 @@ function App() {
         setCheckoutError(
           "We received an unexpected checkout response. Please contact the store before trying again to avoid placing a duplicate order."
         );
-        resetTurnstile(true);
         return;
       }
 
@@ -793,7 +707,6 @@ function App() {
 
         if (!hasDetails) {
           setCheckoutError("We received an incomplete order response. Please contact the store before trying again.");
-          resetTurnstile();
           return;
         }
 
@@ -801,7 +714,6 @@ function App() {
         if (["pending", "paid"].includes(order.payment_status) || order.reservation_status === "consumed") {
           const saved = rememberTracking();
           setCheckoutError(`Order ${order.order_number} is already being processed. ${saved ? "Its tracking link is saved in this browser. " : ""}Please contact the store instead of ordering again.`);
-          resetTurnstile();
           return;
         }
 
@@ -812,7 +724,6 @@ function App() {
 
           window.sessionStorage.removeItem(idempotencyKey);
           setCheckoutError(`Your earlier order ${order.order_number} no longer has reserved stock. Submit again to place a new order.${saved ? "" : ` We couldn't save its tracking link, so copy it now: ${window.location.origin}${result.tracking_path}`}`);
-          resetTurnstile();
           return;
         }
       }
@@ -845,7 +756,6 @@ function App() {
               : "We couldn't connect to checkout. Check your internet connection and try again. Your shopping bag is unchanged."
       );
 
-      resetTurnstile();
     } finally {
       setCheckoutSubmitting(false);
     }
@@ -1547,10 +1457,6 @@ function App() {
                       <p className="demo-payment-note"><strong>Manual M-Pesa payment:</strong> After placing your order, you can track your order and find the M-Pesa payment details in the cart under Track Orders. Follow the payment instructions there and submit your M-Pesa transaction code for confirmation.</p>
                     </section>
 
-                    <section className="security-verification">
-                      <h2>Security verification</h2>
-                      <div ref={turnstileContainerRef} />
-                    </section>
 
                     {checkoutError && (
                       <p className="checkout-error" role="alert">{checkoutError}</p>

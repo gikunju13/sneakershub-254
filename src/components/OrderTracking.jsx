@@ -31,9 +31,6 @@ export default function OrderTracking({ token, onBack }) {
   const [paymentSubmitting, setPaymentSubmitting] = useState(false);
   const [paymentError, setPaymentError] = useState("");
   const [paymentSuccess, setPaymentSuccess] = useState("");
-  const [paymentTurnstileToken, setPaymentTurnstileToken] = useState("");
-  const paymentTurnstileContainerRef = useRef(null);
-  const paymentTurnstileWidgetIdRef = useRef(null);
 
   const mpesaPhoneNumber = import.meta.env.VITE_MPESA_PHONE_NUMBER || "";
   const mpesaAccountName = import.meta.env.VITE_MPESA_ACCOUNT_NAME || "";
@@ -142,85 +139,6 @@ export default function OrderTracking({ token, onBack }) {
     }
   }, [fetchOrder]);
 
-  useEffect(() => {
-    if (!canAcceptPaymentClaim || !paymentConfigured) return;
-
-    let cancelled = false;
-    let script = null;
-    let loadHandler = null;
-
-    const renderWidget = () => {
-      if (
-        cancelled ||
-        !window.turnstile ||
-        !paymentTurnstileContainerRef.current
-      ) return;
-
-      const siteKey = import.meta.env.VITE_TURNSTILE_SITE_KEY;
-      if (!siteKey) {
-        setPaymentError("Secure payment verification is temporarily unavailable.");
-        return;
-      }
-
-      setPaymentTurnstileToken("");
-      paymentTurnstileWidgetIdRef.current = window.turnstile.render(
-        paymentTurnstileContainerRef.current,
-        {
-          sitekey: siteKey,
-          callback: (value) => {
-            setPaymentTurnstileToken(value);
-            setPaymentError("");
-          },
-          "expired-callback": () => {
-            setPaymentTurnstileToken("");
-            setPaymentError("Security verification expired. Please complete it again.");
-          },
-          "error-callback": () => {
-            setPaymentTurnstileToken("");
-            setPaymentError("Security verification failed. Please try again.");
-          },
-        }
-      );
-    };
-
-    const scriptUrl =
-      "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
-    script = document.querySelector(`script[src="${scriptUrl}"]`);
-
-    if (window.turnstile) {
-      renderWidget();
-    } else if (script) {
-      loadHandler = renderWidget;
-      script.addEventListener("load", loadHandler);
-    } else {
-      script = document.createElement("script");
-      script.src = scriptUrl;
-      script.async = true;
-      script.defer = true;
-      script.onload = renderWidget;
-      script.onerror = () => {
-        if (!cancelled) {
-          setPaymentError("Security verification could not load. Refresh and try again.");
-        }
-      };
-      document.head.appendChild(script);
-    }
-
-    return () => {
-      cancelled = true;
-      if (script && loadHandler) {
-        script.removeEventListener("load", loadHandler);
-      }
-      if (
-        paymentTurnstileWidgetIdRef.current !== null &&
-        window.turnstile
-      ) {
-        window.turnstile.remove(paymentTurnstileWidgetIdRef.current);
-        paymentTurnstileWidgetIdRef.current = null;
-      }
-    };
-  }, [canAcceptPaymentClaim, paymentConfigured]);
-
   const submitPaymentClaim = async (event) => {
     event.preventDefault();
     if (paymentSubmitting || !canAcceptPaymentClaim) return;
@@ -228,11 +146,6 @@ export default function OrderTracking({ token, onBack }) {
     const reference = paymentReference.trim().toUpperCase();
     if (!/^[A-Z0-9]{6,20}$/.test(reference)) {
       setPaymentError("Enter a valid M-Pesa transaction code.");
-      return;
-    }
-
-    if (!paymentTurnstileToken) {
-      setPaymentError("Complete the security check before submitting.");
       return;
     }
 
@@ -261,7 +174,6 @@ export default function OrderTracking({ token, onBack }) {
             token,
             provider_reference: reference,
             phone_number: paymentPhone.trim() || null,
-            turnstile_token: paymentTurnstileToken,
           }),
         }
       );
@@ -280,7 +192,6 @@ export default function OrderTracking({ token, onBack }) {
       );
       setPaymentReference("");
       setPaymentPhone("");
-      setPaymentTurnstileToken("");
       await refreshOrder();
     } catch (err) {
       setPaymentError(getErrorMessage(err));
@@ -538,11 +449,6 @@ export default function OrderTracking({ token, onBack }) {
                             autoComplete="tel"
                           />
 
-                          <div
-                            className="tracking-payment-turnstile"
-                            ref={paymentTurnstileContainerRef}
-                          />
-
                           {paymentError && (
                             <p className="tracking-payment-error" role="alert">
                               {paymentError}
@@ -557,7 +463,7 @@ export default function OrderTracking({ token, onBack }) {
                           <button
                             className="primary-button"
                             type="submit"
-                            disabled={paymentSubmitting || !paymentTurnstileToken}
+                            disabled={paymentSubmitting}
                           >
                             {paymentSubmitting
                               ? "Submitting..."

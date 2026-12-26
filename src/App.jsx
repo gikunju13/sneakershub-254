@@ -142,8 +142,6 @@ function checkoutErrorMessage(result, status) {
     case "IDEMPOTENCY_KEY_REUSED":
     case "IDEMPOTENCY_KEY_REVOKED":
       return "This checkout session has already been used or is no longer valid. Please contact the store before placing another order.";
-    case "SECURITY_VERIFICATION_REQUIRED":
-      return "Complete the security verification before placing your order.";
     case "INVALID_PHONE":
       return "Enter a valid Kenyan phone number, such as 0712345678 or 254712345678.";
     case "INVALID_EMAIL":
@@ -170,9 +168,6 @@ function checkoutErrorMessage(result, status) {
     case "ORDER_REJECTED":
       return "We couldn't reserve the items in your bag. Review your products and sizes, then try again.";
     default:
-      if (status === 403) {
-        return "Security verification failed or expired. Please complete the check again.";
-      }
       if (status === 503) {
         return "Secure checkout is temporarily unavailable. Please try again shortly.";
       }

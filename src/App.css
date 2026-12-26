@@ -2184,11 +2184,6 @@ img {
   outline-offset: 1px;
 }
 
-.tracking-payment-turnstile {
-  min-height: 65px;
-  margin-top: 8px;
-}
-
 .tracking-payment-form .primary-button:disabled {
   opacity: 0.55;
   cursor: not-allowed;
